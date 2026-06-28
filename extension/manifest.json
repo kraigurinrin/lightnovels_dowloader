@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "DocLN Downloader",
+  "version": "1.0.0",
+  "description": "Tải truyện chữ offline tự động từ docln.net (Hako)",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "downloads",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://docln.net/*",
+    "https://*.docln.net/*",
+    "https://ln.hako.vn/*",
+    "https://*.ln.hako.vn/*",
+    "https://docln.sbs/*",
+    "https://*.docln.sbs/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://docln.net/truyen/*",
+        "https://ln.hako.vn/truyen/*",
+        "https://docln.sbs/truyen/*"
+      ],
+      "js": ["content/content.js"],
+      "css": ["content/content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "DocLN Downloader"
+  },
+  "background": {
+    "service_worker": "background/service-worker.js"
+  }
+}
