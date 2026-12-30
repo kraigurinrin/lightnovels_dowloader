@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DocLN Downloader",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Download Light Novels offline from docln.net (Hako) as EPUB, HTML, TXT, or Markdown.",
   "permissions": [
     "activeTab",

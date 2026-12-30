@@ -1,11 +1,14 @@
 // Background Service Worker for DocLN Downloader (Manifest V3)
-importScripts('../lib/jszip.min.js');
-importScripts('../lib/turndown.js');
-importScripts('../lib/reader-html.js');
+// Firefox and Zen have no service workers here: their manifest lists these files instead
+if (typeof importScripts === 'function') {
+  importScripts('../lib/jszip.min.js');
+  importScripts('../lib/turndown.js');
+  importScripts('../lib/reader-html.js');
+  importScripts('../lib/rate-limiter.js');
+}
 
 let downloadState = {
   isDownloading: false,
-  tabId: null,
   status: 'idle',
   current: 0,
   total: 0,
@@ -17,7 +20,10 @@ let downloadState = {
 let keepAliveTimer = null;
 // Identifies the current download, so a cancelled one can never touch its successor
 let currentRun = 0;
+// The page that parses chapters for the current download and shows its progress
+let currentPage = null;
 
+const limiter = new DoclnRateLimiter();
 const FETCH_HOSTS = ['docln.net', 'docln.sbs', 'ln.hako.vn', 'hako.vip'];
 
 /**
@@ -31,7 +37,11 @@ async function fetchForPage(url, asImage) {
     FETCH_HOSTS.some((host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`));
   if (!allowed) throw new Error(`Not a DocLN address: ${parsed.hostname}`);
 
+  if (!asImage) await limiter.acquire(sleep);
   const res = await fetch(parsed.href, { credentials: 'include', signal: AbortSignal.timeout(20000) });
+  if (res.status === 429 && !asImage) {
+    limiter.pause(Math.min((Number(res.headers.get('retry-after')) || 10) * 1000, 60000));
+  }
   const result = { status: res.status, retryAfter: res.headers.get('retry-after'), finalUrl: res.url };
   if (!asImage) return { ...result, text: await res.text() };
 
@@ -95,12 +105,61 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     const originTabId = message.tabId || sender.tab?.id || null;
-    startDownloadProcess({ ...message, tabId: originTabId });
+    startDownloadProcess(message, originTabId ? createTabPage(originTabId) : null);
     sendResponse({ success: true });
     return false;
   }
 
   return false;
+});
+
+/** A DocLN tab, addressed by its ID. */
+function createTabPage(tabId) {
+  return {
+    request: (payload) => sendTabMessage(tabId, payload),
+    notify: (data) => chrome.tabs.sendMessage(tabId, { action: 'downloadProgress', data }).catch(() => {})
+  };
+}
+
+/**
+ * The Web UI on GitHub or the dialog on DocLN, over a direct connection. Tab IDs are not used here because
+ * Zen does not always report which tab a message came from.
+ */
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'download') return;
+  const pending = new Map();
+  let nextId = 1;
+  const page = {
+    request: (payload) =>
+      new Promise((resolve) => {
+        const id = nextId++;
+        pending.set(id, resolve);
+        port.postMessage({ ...payload, id });
+      }),
+    notify: (data) => port.postMessage({ action: 'downloadProgress', data })
+  };
+
+  port.onMessage.addListener((message) => {
+    if (message.action === 'startDownload') {
+      if (downloadState.isDownloading) {
+        port.postMessage({ action: 'startRefused' });
+        return;
+      }
+      startDownloadProcess(message, page);
+    } else if (pending.has(message.id)) {
+      pending.get(message.id)(message.response);
+      pending.delete(message.id);
+    }
+  });
+
+  port.onDisconnect.addListener(() => {
+    if (currentPage !== page) return;
+    // The page was closed: stop, since it is needed to parse chapters
+    currentPage = null;
+    currentRun++;
+    downloadState.isDownloading = false;
+    stopKeepAlive();
+  });
 });
 
 function broadcastProgress(patch) {
@@ -114,12 +173,8 @@ function broadcastProgress(patch) {
     .sendMessage({ action: 'downloadProgress', data: downloadState })
     .catch(() => {});
 
-  // Notify the originating novel tab (not whichever tab happens to be active!)
-  if (downloadState.tabId) {
-    chrome.tabs
-      .sendMessage(downloadState.tabId, { action: 'downloadProgress', data: downloadState })
-      .catch(() => {});
-  }
+  // Notify the originating page (not whichever tab happens to be active!)
+  currentPage?.notify(downloadState);
 }
 
 function sleep(ms) {
@@ -169,6 +224,22 @@ function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
+async function saveFile(base64, mime, filename, saveAs) {
+  let url = `data:${mime};base64,${base64}`;
+  // Firefox refuses to download data: URLs, and Chrome's service worker cannot create blob: URLs
+  if (typeof URL.createObjectURL === 'function') {
+    url = URL.createObjectURL(await (await fetch(url)).blob());
+    setTimeout(() => URL.revokeObjectURL(url), 10 * 60 * 1000);
+  }
+  try {
+    await chrome.downloads.download({ url, filename, saveAs });
+  } catch (err) {
+    // If the save dialog cannot open, save to the default folder; respect a real cancel
+    if (!saveAs || /cancell?ed/i.test(err.message)) throw err;
+    await chrome.downloads.download({ url, filename, saveAs: false });
+  }
+}
+
 function mimeToExt(mime = '') {
   const map = {
     'image/jpeg': 'jpg',
@@ -193,22 +264,18 @@ function sendTabMessage(tabId, payload) {
 }
 
 // Main download coordinator
-async function startDownloadProcess(config) {
-  const { novelMetadata, format, startIndex, endIndex, delay = 1000, splitByVolume = false } = config;
+async function startDownloadProcess(config, page) {
+  const { novelMetadata, format, startIndex, endIndex, splitByVolume = false } = config;
+  // "paced" downloads fetch through fetchForPage, whose limiter replaces the fixed delay
+  const delay = config.paced ? 0 : (config.delay ?? 1000);
   const formats = String(format).split(',');
   const run = ++currentRun;
   const isCancelled = () => run !== currentRun;
   const list = novelMetadata.chapters.slice(startIndex, endIndex + 1);
 
-  let tabId = config.tabId;
-  if (!tabId) {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    tabId = tabs?.[0]?.id || null;
-  }
-
+  currentPage = page;
   downloadState = {
     isDownloading: true,
-    tabId,
     status: 'starting',
     current: 0,
     total: list.length,
@@ -217,7 +284,7 @@ async function startDownloadProcess(config) {
     cancelRequested: false
   };
 
-  if (!tabId) {
+  if (!page) {
     downloadState.isDownloading = false;
     broadcastProgress({ status: 'error', chapterTitle: 'Error: Source tab not found.' });
     return;
@@ -269,7 +336,7 @@ async function startDownloadProcess(config) {
         delayRemaining: 0
       });
 
-      const result = await sendTabMessage(tabId, {
+      const result = await page.request({
         action: 'fetchAndParseChapter',
         url: chap.url
       });
@@ -418,12 +485,7 @@ async function compileAndDownload(novelMetadata, chapters, format, images = new 
       txt += c.paragraphs.join('\n\n') + '\n\n';
     });
 
-    const url = 'data:text/plain;charset=utf-8;base64,' + stringToBase64(txt);
-    await chrome.downloads.download({
-      url,
-      filename: `${safeTitle}.txt`,
-      saveAs
-    });
+    await saveFile(stringToBase64(txt), 'text/plain;charset=utf-8', `${safeTitle}.txt`, saveAs);
     return;
   }
 
@@ -455,12 +517,7 @@ async function compileAndDownload(novelMetadata, chapters, format, images = new 
       md += `${body}\n\n---\n\n`;
     });
 
-    const url = 'data:text/markdown;charset=utf-8;base64,' + stringToBase64(md);
-    await chrome.downloads.download({
-      url,
-      filename: `${safeTitle}.md`,
-      saveAs
-    });
+    await saveFile(stringToBase64(md), 'text/markdown;charset=utf-8', `${safeTitle}.md`, saveAs);
     return;
   }
 
@@ -485,12 +542,7 @@ async function compileAndDownload(novelMetadata, chapters, format, images = new 
       }))
     });
 
-    const url = 'data:text/html;charset=utf-8;base64,' + stringToBase64(html);
-    await chrome.downloads.download({
-      url,
-      filename: `${safeTitle}.html`,
-      saveAs
-    });
+    await saveFile(stringToBase64(html), 'text/html;charset=utf-8', `${safeTitle}.html`, saveAs);
     return;
   }
 
@@ -662,11 +714,6 @@ p { margin: 0 0 0.9em 0; text-indent: 1.2em; text-align: justify; }
       compression: 'DEFLATE',
       compressionOptions: { level: 9 }
     });
-    const url = 'data:application/epub+zip;base64,' + content;
-    await chrome.downloads.download({
-      url,
-      filename: `${safeTitle}.epub`,
-      saveAs
-    });
+    await saveFile(content, 'application/epub+zip', `${safeTitle}.epub`, saveAs);
   }
 }

@@ -62,6 +62,11 @@
         <div class="backend-banner-text">
           <strong id="backendBannerTitle">Server not connected</strong>
           <p id="backendBannerDesc">Run <code>start-ui.bat</code> or <code>npm run ui</code> to start it again.</p>
+          <ol id="firefoxSteps" class="steps hidden">
+            <li>In Zen, open <code>about:config</code>, find <code>xpinstall.signatures.required</code> and set it to <code>false</code>. You only do this once.</li>
+            <li>Select <strong>Install extension</strong> and confirm.</li>
+            <li>Reload this page.</li>
+          </ol>
           <ol id="extensionSteps" class="steps hidden">
             <li>Download the extension and unzip it.</li>
             <li>Open <code>edge://extensions</code> or <code>chrome://extensions</code> and turn on Developer mode.</li>
@@ -138,7 +143,7 @@
           <svg class="icon" aria-hidden="true"><use href="#i-speed"/></svg>
           <span class="setting-text">
             <span>Speed</span>
-            <span class="caption">Chapters downloaded at the same time</span>
+            <span class="caption">Chapters downloaded at the same time. DocLN allows about 60 a minute.</span>
           </span>
           <select id="concurrencySelect" class="select">
             <option value="3">3 (safe)</option>

@@ -1,7 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
+import { execFileSync } from 'child_process';
 import { CLI_ROOT } from '../src/utils.js';
 
 const EXT_ROOT = path.resolve(CLI_ROOT, '..', 'extension');
@@ -45,6 +47,25 @@ describe('extension integrity checks', () => {
     assert.equal(ours, cli, 'Copy cli/src/exporters/reader-html.js to extension/lib/reader-html.js');
     const sw = fs.readFileSync(path.join(EXT_ROOT, 'background', 'service-worker.js'), 'utf-8');
     assert.match(sw, /importScripts\([^)]*reader-html\.js/);
+  });
+
+  it('builds a Firefox package that lists every background script', () => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'docln-xpi-'));
+    try {
+      execFileSync(process.execPath, [path.join(EXT_ROOT, 'build-firefox.mjs'), out]);
+      assert.ok(fs.statSync(path.join(out, 'docln-downloader.xpi')).size > 10000);
+      const { version } = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, 'manifest.json'), 'utf-8'));
+      const { addons } = JSON.parse(fs.readFileSync(path.join(out, 'firefox-updates.json'), 'utf-8'));
+      assert.equal(Object.values(addons)[0].updates[0].version, version);
+    } finally {
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the same rate limiter as the CLI', () => {
+    const ours = fs.readFileSync(path.join(EXT_ROOT, 'lib', 'rate-limiter.js'), 'utf-8');
+    const cli = fs.readFileSync(path.join(CLI_ROOT, 'src', 'rate-limiter.js'), 'utf-8');
+    assert.equal(ours, cli, 'Copy cli/src/rate-limiter.js to extension/lib/rate-limiter.js');
   });
 
   it('connects the GitHub Pages Web UI to the extension', () => {

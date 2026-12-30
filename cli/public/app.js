@@ -40,6 +40,8 @@
   const backendBannerTitle = document.getElementById('backendBannerTitle');
   const backendBannerDesc = document.getElementById('backendBannerDesc');
   const extensionSteps = document.getElementById('extensionSteps');
+  const firefoxSteps = document.getElementById('firefoxSteps');
+  const extZipLink = document.getElementById('extZipLink');
   const backendUrlInput = document.getElementById('backendUrlInput');
   const connectBackendBtn = document.getElementById('connectBackendBtn');
   const globalDropOverlay = document.getElementById('globalDropOverlay');
@@ -931,7 +933,14 @@
       backendBannerTitle.textContent = 'Install the extension to download from this page';
       backendBannerDesc.textContent =
         'DocLN does not let other websites read its pages. The browser extension can, so no server is needed.';
-      extensionSteps.classList.remove('hidden');
+      if (navigator.userAgent.includes('Firefox/')) {
+        firefoxSteps.classList.remove('hidden');
+        extZipLink.href = './docln-downloader.xpi';
+        extZipLink.removeAttribute('download');
+        extZipLink.textContent = 'Install extension';
+      } else {
+        extensionSteps.classList.remove('hidden');
+      }
     }
   }
 

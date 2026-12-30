@@ -127,6 +127,7 @@
           startIndex: 0,
           endIndex: chapters.length - 1,
           delay: DELAY_BY_CONCURRENCY[job.options.concurrency] ?? 1000,
+          paced: job.options.concurrency > 3,
           images: job.options.images,
           splitByVolume: job.options.splitByVolume
         });

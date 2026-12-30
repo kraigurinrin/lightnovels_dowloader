@@ -41,7 +41,8 @@ jobs:
           mkdir -p _site
           cp -r cli/public/* _site/
           touch _site/.nojekyll
-          (cd extension && zip -r ../_site/docln-downloader-extension.zip .)
+          (cd extension && zip -r ../_site/docln-downloader-extension.zip . -x build-firefox.mjs)
+          node extension/build-firefox.mjs _site
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -78,12 +79,15 @@ jobs:
       - name: Publish extension release
         run: |
           ZIP=docln-downloader-extension.zip
-          (cd extension && zip -r "../$ZIP" .)
+          (cd extension && zip -r "../$ZIP" . -x build-firefox.mjs)
+          node extension/build-firefox.mjs .
           TAG="v$(jq -r .version extension/manifest.json)"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ZIP" --clobber
+            gh release upload "$TAG" "$ZIP" docln-downloader.xpi --clobber
           else
-            gh release create "$TAG" "$ZIP" --target "$GITHUB_SHA" --latest \
+            gh release create "$TAG" "$ZIP" docln-downloader.xpi --target "$GITHUB_SHA" --latest \
               --title "DocLN Downloader extension $TAG" \
-              --notes "Download **$ZIP** and unzip it. Open \`edge://extensions\` or \`chrome://extensions\`, turn on **Developer mode**, select **Load unpacked** and choose the unzipped folder. Then open https://kraigurinrin.github.io/lightnovels_dowloader/"
+              --notes "**Zen:** set \`xpinstall.signatures.required\` to \`false\` in \`about:config\`, then open https://kraigurinrin.github.io/lightnovels_dowloader/docln-downloader.xpi
+
+          **Edge / Chrome:** download **$ZIP** and unzip it. Open \`edge://extensions\` or \`chrome://extensions\`, turn on **Developer mode**, select **Load unpacked** and choose the unzipped folder. Then open https://kraigurinrin.github.io/lightnovels_dowloader/"
           fi

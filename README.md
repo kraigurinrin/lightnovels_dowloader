@@ -1,6 +1,7 @@
 # DocLN Light Novel Downloader
 
-[![Download extension](https://img.shields.io/badge/Download-Extension_(.zip)-005fb8?style=for-the-badge)](https://github.com/kraigurinrin/lightnovels_dowloader/releases/latest/download/docln-downloader-extension.zip)
+[![Install for Zen](https://img.shields.io/badge/Install-Zen_Browser-f76f53?style=for-the-badge)](https://kraigurinrin.github.io/lightnovels_dowloader/docln-downloader.xpi)
+[![Download for Edge or Chrome](https://img.shields.io/badge/Download-Edge_/_Chrome_(.zip)-005fb8?style=for-the-badge)](https://github.com/kraigurinrin/lightnovels_dowloader/releases/latest/download/docln-downloader-extension.zip)
 [![Open Web UI](https://img.shields.io/badge/Open-Web_UI-0f7b0f?style=for-the-badge)](https://kraigurinrin.github.io/lightnovels_dowloader/)
 
 Toolkit for downloading Light Novels offline from **docln.net** and its mirrors (**docln.sbs**, **ln.hako.vn**).
@@ -20,6 +21,8 @@ Supported export formats: **EPUB**, **HTML** (self-contained offline reader with
   1. Click **Download extension** on that page and unzip the file.
   2. Open `edge://extensions` or `chrome://extensions`, turn on **Developer mode**, select **Load unpacked** and choose the unzipped folder.
   3. Reload the page. It shows **Using extension** and is ready to use.
+
+  **Zen Browser:** open `about:config`, set `xpinstall.signatures.required` to `false` once, then click [Install](https://kraigurinrin.github.io/lightnovels_dowloader/docln-downloader.xpi). No unzipping, and updates arrive automatically. Regular Firefox only accepts add-ons signed by Mozilla, so this file does not install there.
 
   The extension is required because DocLN does not let other websites read its pages. Keep the tab open while downloading. If a local or hosted server (see `render.yaml`) is running, the page uses that instead.
 - **Local Launcher (Windows):** Double-click **`start-ui.bat`**

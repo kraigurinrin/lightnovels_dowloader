@@ -105,7 +105,8 @@
 
   function extractBackgroundUrl(elem, baseUrl) {
     if (!elem) return '';
-    const bg = window.getComputedStyle(elem).backgroundImage || elem.style?.backgroundImage || '';
+    // Firefox computes "none" for pages that were parsed but never shown, so check both
+    const bg = `${elem.style?.backgroundImage || ''} ${window.getComputedStyle(elem).backgroundImage || ''}`;
     const match = bg.match(/url\(['"]?([^'")]+)['"]?\)/i);
     return match ? resolveUrl(match[1], baseUrl) || '' : '';
   }
@@ -403,6 +404,44 @@
     throw lastError;
   }
 
+  let downloadPort = null;
+
+  /** Runs a download over its own connection; the extension asks for each chapter through it. */
+  function startOverPort(payload, onProgress) {
+    downloadPort?.disconnect();
+    const port = chrome.runtime.connect({ name: 'download' });
+    downloadPort = port;
+    port.onMessage.addListener(async (message) => {
+      if (message.action === 'downloadProgress') {
+        onProgress(message.data);
+      } else if (message.action === 'startRefused') {
+        onProgress({ status: 'error', chapterTitle: 'Another download is already running in the extension.' });
+      } else if (message.action === 'fetchAndParseChapter') {
+        const response = await loadChapter(message.url);
+        if (downloadPort === port) port.postMessage({ id: message.id, response });
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      if (downloadPort !== port) return;
+      downloadPort = null;
+      onProgress({ status: 'error', chapterTitle: 'The extension stopped. Select Retry to continue.' });
+    });
+    port.postMessage({ ...payload, action: 'startDownload' });
+  }
+
+  async function loadChapter(url) {
+    const cached = chapterCache.get(url);
+    if (cached) return { success: true, data: cached, fromCache: true };
+    try {
+      const data = await fetchChapterWithRetry(url);
+      if (IS_WEB_UI) chapterCache.set(url, data);
+      return { success: true, data };
+    } catch (err) {
+      console.error('[DocLN Downloader] Failed to fetch chapter:', err);
+      return { success: false, error: err.message };
+    }
+  }
+
   function connectWebUi() {
     const post = (message) =>
       window.postMessage({ source: 'docln-extension', ...message }, window.location.origin);
@@ -420,7 +459,7 @@
         if (type === 'inspect') {
           data = await inspectNovelUrl(payload.url, payload.mirror);
         } else if (type === 'start') {
-          await sendToWorker({ ...payload, action: 'startDownload', tabId: null, saveAs: false });
+          startOverPort({ ...payload, saveAs: false }, (data) => post({ type: 'progress', data }));
         } else if (type === 'cancel') {
           await sendToWorker({ action: 'cancelDownload' });
         } else {
@@ -430,11 +469,6 @@
       } catch (err) {
         post({ type: 'reply', id, error: err.message });
       }
-    });
-
-    chrome.runtime.onMessage.addListener((message) => {
-      if (message.action === 'downloadProgress') post({ type: 'progress', data: message.data });
-      return false;
     });
     announce();
   }
@@ -487,20 +521,7 @@
     }
 
     if (message.action === 'fetchAndParseChapter') {
-      const cached = chapterCache.get(message.url);
-      if (cached) {
-        sendResponse({ success: true, data: cached, fromCache: true });
-        return false;
-      }
-      fetchChapterWithRetry(message.url)
-        .then((parsed) => {
-          if (IS_WEB_UI) chapterCache.set(message.url, parsed);
-          sendResponse({ success: true, data: parsed });
-        })
-        .catch((err) => {
-          console.error('[DocLN Downloader] Failed to fetch chapter:', err);
-          sendResponse({ success: false, error: err.message });
-        });
+      loadChapter(message.url).then(sendResponse);
       return true;
     }
 
@@ -736,21 +757,9 @@
       progFill.style.width = '0%';
       progWait.textContent = '';
 
-      chrome.runtime.sendMessage(
-        {
-          action: 'startDownload',
-          novelMetadata: currentMeta,
-          format,
-          startIndex,
-          endIndex,
-          delay: delaySec * 1000
-        },
-        (res) => {
-          if (chrome.runtime.lastError || !res?.success) {
-            showFormView();
-            showBanner(res?.error || chrome.runtime.lastError?.message || 'Could not start download.', 'error');
-          }
-        }
+      startOverPort(
+        { novelMetadata: currentMeta, format, startIndex, endIndex, delay: delaySec * 1000, saveAs: true },
+        updateProgressUI
       );
     });
 

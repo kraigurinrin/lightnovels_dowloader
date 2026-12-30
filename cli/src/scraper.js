@@ -10,6 +10,7 @@ import {
   parseRangeExpression,
   getNovelCacheId,
   buildMirrorCandidateUrls,
+  isDoclnMirrorHost,
   normalizeNovelUrl,
   detectImageExtension,
   extensionToMime
@@ -26,10 +27,13 @@ import { exportToEpub } from './exporters/epub.js';
 import { exportToTxt } from './exporters/txt.js';
 import { exportToHtml } from './exporters/html.js';
 import { exportToMarkdown } from './exporters/markdown.js';
+import './rate-limiter.js';
 
 export const DEFAULT_OUTPUT_DIR = path.join(CLI_ROOT, 'downloads');
 const DEFAULT_CONCURRENCY = 5;
 const CACHE_SAVE_INTERVAL_MS = 3000;
+// One pace for all workers, jobs and mirrors in this process
+const doclnLimiter = new globalThis.DoclnRateLimiter();
 
 /**
  * Default HTTP headers mimicking a modern Edge browser.
@@ -123,6 +127,9 @@ function sleep(ms, signal = null) {
 export async function fetchUrlWithRetries(targetUrl, opts = {}) {
   const { retries = 3, httpClient = axios, sleepFn = sleep, signal = null, silent = false } = opts;
 
+  // Injected clients (tests) are not talking to DocLN, so they are not paced by default
+  const { limiter = httpClient === axios && isDoclnMirrorHost(new URL(targetUrl).hostname) ? doclnLimiter : null } = opts;
+
   const headers = { ...DEFAULT_HEADERS };
   const cookieHeader = getCookieHeader(targetUrl);
   if (cookieHeader) {
@@ -134,6 +141,7 @@ export async function fetchUrlWithRetries(targetUrl, opts = {}) {
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     checkAborted(signal);
+    await limiter?.acquire((ms) => sleepFn(ms, signal));
     try {
       const response = await httpClient.get(targetUrl, {
         headers,
@@ -188,6 +196,7 @@ export async function fetchUrlWithRetries(targetUrl, opts = {}) {
         const baseWait = retryAfterMs ?? (isRateLimit ? attempt * 4000 : attempt * 1000);
         const jitter = Math.floor(Math.random() * 1200);
         const wait = baseWait + jitter;
+        if (isRateLimit) limiter?.pause(baseWait);
 
         if (!silent) {
           if (isRateLimit) {
