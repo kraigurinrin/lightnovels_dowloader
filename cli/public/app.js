@@ -100,14 +100,20 @@
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   }
 
+  function icon(name) {
+    return `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  }
+
   function showToast(message, type = 'info') {
     const el = document.createElement('div');
     el.className = `toast toast-${type}`;
-    el.textContent = message;
+    el.innerHTML = icon(type);
+    const text = document.createElement('span');
+    text.textContent = message;
+    el.appendChild(text);
     toastStack.appendChild(el);
     setTimeout(() => {
-      el.style.opacity = '0';
-      el.style.transition = 'opacity 0.25s';
+      el.classList.add('leaving');
       setTimeout(() => el.remove(), 260);
     }, 3600);
   }
@@ -274,7 +280,7 @@
       showToast(`Preview failed: ${err.message}`, 'error');
     } finally {
       inspectBtn.disabled = false;
-      inspectBtn.textContent = 'Preview / Pick Volumes';
+      inspectBtn.textContent = 'Choose volumes';
     }
   }
 
@@ -304,17 +310,17 @@
         ${coverHtml}
         <div class="preview-meta">
           <h3>${escapeHtml(info.title)}</h3>
-          <p>Author: <strong>${escapeHtml(info.author)}</strong> • ${info.volumes.length} volume(s) • ${info.totalChapters} chapters${info.cachedCount > 0 ? ` • ${info.cachedCount} cached` : ''}</p>
-          ${info.normalizedFromChapter ? '<p style="color: var(--primary); margin-top:4px;">Detected chapter URL — switched to full novel page.</p>' : ''}
+          <p class="caption">${escapeHtml(info.author)} • ${info.volumes.length} volume(s) • ${info.totalChapters} chapters${info.cachedCount > 0 ? ` • ${info.cachedCount} cached` : ''}</p>
+          ${info.normalizedFromChapter ? '<p class="caption preview-note">That was a chapter link, so the full novel is shown.</p>' : ''}
         </div>
       </div>
 
       <div>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-          <span class="opt-label">Select Volumes</span>
-          <div style="display:flex;gap:8px;">
-            <button type="button" id="previewSelectAll" class="btn btn-sm btn-ghost">Select All</button>
-            <button type="button" id="previewSelectNone" class="btn btn-sm btn-ghost">Clear</button>
+        <div class="preview-row">
+          <span>Volumes</span>
+          <div class="input-actions">
+            <button type="button" id="previewSelectAll" class="btn btn-subtle">Select all</button>
+            <button type="button" id="previewSelectNone" class="btn btn-subtle">Clear</button>
           </div>
         </div>
         <div class="volume-grid">${volChecks}</div>
@@ -322,12 +328,12 @@
 
       <div class="preview-footer">
         <div class="range-inline">
-          <span class="opt-label">Or Chapter Range</span>
-          <input type="text" id="previewChapterRange" placeholder="e.g. 1-50, 80-">
+          <label for="previewChapterRange">Or chapter range</label>
+          <input type="text" class="textbox" id="previewChapterRange" placeholder="e.g. 1-50, 80-">
         </div>
-        <div style="display:flex;gap:8px;">
-          <button type="button" id="previewCancelBtn" class="btn btn-sm btn-ghost">Close</button>
-          <button type="button" id="previewStartBtn" class="btn btn-sm btn-primary">Download Selected</button>
+        <div class="input-actions">
+          <button type="button" id="previewCancelBtn" class="btn">Close</button>
+          <button type="button" id="previewStartBtn" class="btn btn-primary">Download selected</button>
         </div>
       </div>
     `;
@@ -447,7 +453,7 @@
       if (autoDownloadToggle.checked) {
         enqueueDownloadUrls(urls);
       } else {
-        showToast(`Link dropped (${urls.length}). Click "Download All Chapters" to start.`, 'info');
+        showToast(`Link dropped (${urls.length}). Select "Download all" to start.`, 'info');
       }
     } else {
       showToast('No URL detected in dropped item.', 'error');
@@ -467,8 +473,44 @@
       sessionLabel.textContent = `Cookies (${session.count}, no cf_clearance)`;
       modalSessionSummary.textContent = `Active (${session.count} cookies, cf_clearance missing)`;
     } else {
-      sessionLabel.textContent = 'No Cookies';
+      sessionLabel.textContent = 'No cookies';
       modalSessionSummary.textContent = 'No cookies saved';
+    }
+  }
+
+  // Updates a card in place so progress animates and open logs, focus and scroll survive.
+  function patchJobCard(card, next) {
+    card.className = next.className;
+    const cover = card.firstElementChild;
+    const nextCover = next.firstElementChild;
+    if (card.dataset.cover !== next.dataset.cover) {
+      cover.replaceWith(nextCover);
+      card.dataset.cover = next.dataset.cover;
+    }
+
+    for (const selector of ['.job-header', '.progress-meta', '.job-actions']) {
+      const current = card.querySelector(selector);
+      const updated = next.querySelector(selector);
+      if (current.innerHTML !== updated.innerHTML) current.innerHTML = updated.innerHTML;
+    }
+
+    const track = card.querySelector('.progress-track');
+    const nextTrack = next.querySelector('.progress-track');
+    track.className = nextTrack.className;
+    track.setAttribute('aria-valuenow', nextTrack.getAttribute('aria-valuenow'));
+    track.firstElementChild.style.width = nextTrack.firstElementChild.style.width;
+
+    const logs = card.querySelector('.job-logs');
+    const nextLogs = next.querySelector('.job-logs');
+    if (logs && nextLogs) {
+      logs.querySelector('summary').textContent = nextLogs.querySelector('summary').textContent;
+      const pre = logs.querySelector('pre');
+      const text = nextLogs.querySelector('pre').textContent;
+      if (pre.textContent !== text) pre.textContent = text;
+    } else if (nextLogs) {
+      card.querySelector('.job-main').appendChild(nextLogs);
+    } else {
+      logs?.remove();
     }
   }
 
@@ -478,14 +520,15 @@
 
     if (ordered.length === 0) {
       jobsList.innerHTML =
-        '<div class="empty-state">Drop or paste any DocLN novel link above to start downloading automatically.</div>';
+        '<div class="card empty-state">Novels you download will appear here.</div>';
       return;
     }
 
-    jobsList.innerHTML = ordered
+    const template = document.createElement('template');
+    template.innerHTML = ordered
       .map((job) => {
         const title = job.novel?.title || job.url;
-        const author = job.novel?.author ? `Author: ${escapeHtml(job.novel.author)}` : escapeHtml(job.url);
+        const author = job.novel?.author ? escapeHtml(job.novel.author) : escapeHtml(job.url);
         const mirrorTag = job.novel?.host ? ` • ${escapeHtml(job.novel.host)}` : '';
         const pct =
           job.status === 'completed'
@@ -497,8 +540,8 @@
                 : 0;
 
         const coverHtml = job.novel?.coverUrl
-          ? `<img class="job-cover" src="${escapeHtml(apiUrl('/api/image-proxy?url=' + encodeURIComponent(job.novel.coverUrl)))}" alt="Cover" onerror="this.outerHTML='<div class=job-cover>LN</div>'">`
-          : `<div class="job-cover">LN</div>`;
+          ? `<img class="job-cover" src="${escapeHtml(apiUrl('/api/image-proxy?url=' + encodeURIComponent(job.novel.coverUrl)))}" alt="Cover" onerror="this.outerHTML='<div class=job-cover></div>'">`
+          : `<div class="job-cover">${icon('book')}</div>`;
 
         let progressLabel = job.message || '';
         if (job.phase === 'downloading' && job.chapterTitle) {
@@ -517,51 +560,51 @@
             const volSuffix = f.volume ? ` (${f.volume})` : '';
             const label = `Download ${f.format.toUpperCase()}${volSuffix}`;
             const viewBtn = f.viewUrl
-              ? `<a class="btn btn-sm btn-ghost" href="${escapeHtml(apiUrl(f.viewUrl))}" target="_blank" rel="noopener">Read HTML</a>`
+              ? `<a class="btn" href="${escapeHtml(apiUrl(f.viewUrl))}" target="_blank" rel="noopener">Read HTML</a>`
               : '';
-            return `<a class="btn btn-sm btn-success" href="${escapeHtml(apiUrl(f.downloadUrl))}" download="${escapeHtml(f.name)}">${escapeHtml(label)}</a>${viewBtn}`;
+            return `<a class="btn" href="${escapeHtml(apiUrl(f.downloadUrl))}" download="${escapeHtml(f.name)}">${escapeHtml(label)}</a>${viewBtn}`;
           })
           .join('');
 
         const folderBtn = job.outputFolderRel
-          ? `<button class="btn btn-sm btn-ghost" data-open-folder="${escapeHtml(job.outputFolderRel)}" type="button">Open Folder</button>`
+          ? `<button class="btn" data-open-folder="${escapeHtml(job.outputFolderRel)}" type="button">Open folder</button>`
           : '';
 
         const cancelBtn =
           job.status === 'running' || job.status === 'queued'
-            ? `<button class="btn btn-sm btn-danger" data-cancel-job="${escapeHtml(job.id)}" type="button">Cancel</button>`
+            ? `<button class="btn" data-cancel-job="${escapeHtml(job.id)}" type="button">Cancel</button>`
             : '';
 
         const retryBtn =
           job.status === 'failed' || job.status === 'cancelled' || (job.status === 'completed' && job.failedCount > 0)
-            ? `<button class="btn btn-sm btn-primary" data-retry-job="${escapeHtml(job.id)}" type="button">${job.failedCount > 0 && job.status === 'completed' ? 'Retry Failed Chapters' : 'Retry'}</button>`
+            ? `<button class="btn btn-primary" data-retry-job="${escapeHtml(job.id)}" type="button">${job.failedCount > 0 && job.status === 'completed' ? 'Retry failed chapters' : 'Retry'}</button>`
             : '';
 
         const dismissBtn =
           job.status !== 'running'
-            ? `<button class="btn btn-sm btn-ghost" data-delete-job="${escapeHtml(job.id)}" type="button">Dismiss</button>`
+            ? `<button class="btn" data-delete-job="${escapeHtml(job.id)}" type="button">Dismiss</button>`
             : '';
 
         const logsText = (job.logs || []).map((l) => `[${l.time}] ${l.text}`).join('\n');
 
         return `
-          <article class="job-card status-${escapeHtml(job.status)}">
+          <article class="card job-card status-${escapeHtml(job.status)}" data-job-id="${escapeHtml(job.id)}" data-cover="${escapeHtml(job.novel?.coverUrl || '')}">
             ${coverHtml}
             <div class="job-main">
               <div class="job-header">
                 <div>
                   <div class="job-title">${escapeHtml(title)}</div>
-                  <div class="job-sub">${author}${mirrorTag} • Format: ${escapeHtml((job.options?.format || 'epub').toUpperCase())}</div>
+                  <div class="job-sub caption">${author}${mirrorTag} • ${escapeHtml((job.options?.format || 'epub').toUpperCase())}</div>
                 </div>
                 <span class="status-badge badge-${escapeHtml(job.status)}">${escapeHtml(job.status)}</span>
               </div>
 
               <div class="progress-wrap">
-                <div class="progress-meta">
+                <div class="progress-meta caption">
                   <span class="progress-chapter">${escapeHtml(progressLabel)}</span>
                   <span>${escapeHtml(ratioText)}</span>
                 </div>
-                <div class="progress-track">
+                <div class="progress-track${job.status === 'running' && !(job.total > 0) ? ' indeterminate' : ''}" role="progressbar" aria-label="Download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
                   <div class="progress-fill" style="width: ${pct}%"></div>
                 </div>
               </div>
@@ -584,12 +627,33 @@
         `;
       })
       .join('');
+
+    jobsList.querySelector('.empty-state')?.remove();
+    const existing = new Map(
+      Array.from(jobsList.querySelectorAll('.job-card')).map((card) => [card.dataset.jobId, card])
+    );
+    let position = jobsList.firstElementChild;
+    for (const next of Array.from(template.content.children)) {
+      let card = existing.get(next.dataset.jobId);
+      if (card) {
+        existing.delete(next.dataset.jobId);
+        patchJobCard(card, next);
+      } else {
+        card = next;
+      }
+      if (card === position) {
+        position = position.nextElementSibling;
+      } else {
+        jobsList.insertBefore(card, position);
+      }
+    }
+    existing.forEach((card) => card.remove());
   }
 
   function renderLibrary() {
     libraryCountBadge.textContent = String(downloads.length);
     if (downloads.length === 0) {
-      libraryList.innerHTML = '<div class="empty-state">No exported files found in <code>cli/downloads/</code> yet.</div>';
+      libraryList.innerHTML = '<div class="empty-state">No saved files yet.</div>';
       return;
     }
 
@@ -597,16 +661,19 @@
       .map(
         (file) => `
         <div class="lib-item">
+          ${icon('document')}
+          <div class="lib-text">
           <div class="lib-name">${escapeHtml(file.name)}</div>
-          <div class="lib-meta">
+          <div class="lib-meta caption">
             <span class="fmt-tag">${escapeHtml(file.format)}</span>
             <span>${formatBytes(file.size)}</span>
             ${file.folder ? `<span>${escapeHtml(file.folder)}</span>` : ''}
           </div>
+          </div>
           <div class="lib-actions">
-            <a class="btn btn-sm btn-success" href="${escapeHtml(apiUrl(file.downloadUrl))}" download="${escapeHtml(file.name)}">Download</a>
-            ${file.viewUrl ? `<a class="btn btn-sm btn-ghost" href="${escapeHtml(apiUrl(file.viewUrl))}" target="_blank" rel="noopener">Read</a>` : ''}
-            <button class="btn btn-sm btn-ghost" data-open-folder="${escapeHtml(file.folder || '')}" type="button">Folder</button>
+            <a class="btn" href="${escapeHtml(apiUrl(file.downloadUrl))}" download="${escapeHtml(file.name)}">Download</a>
+            ${file.viewUrl ? `<a class="btn" href="${escapeHtml(apiUrl(file.viewUrl))}" target="_blank" rel="noopener">Read</a>` : ''}
+            <button class="btn" data-open-folder="${escapeHtml(file.folder || '')}" type="button">Folder</button>
           </div>
         </div>`
       )
@@ -616,7 +683,7 @@
   function renderCache() {
     cacheCountBadge.textContent = String(cachedNovels.length);
     if (cachedNovels.length === 0) {
-      cacheList.innerHTML = '<div class="muted" style="font-size:12.5px;">No cached novels.</div>';
+      cacheList.innerHTML = '<div class="caption">No cached novels.</div>';
       return;
     }
 
@@ -624,11 +691,11 @@
       .map(
         (c) => `
         <div class="cache-item">
-          <div style="min-width:0;">
-            <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(c.title)}</div>
-            <div class="muted" style="font-size:11.5px;">${c.cachedCount} ok${c.failedCount > 0 ? `, ${c.failedCount} failed` : ''}</div>
+          <div class="cache-text">
+            <div class="cache-title">${escapeHtml(c.title)}</div>
+            <div class="caption">${c.cachedCount} ok${c.failedCount > 0 ? `, ${c.failedCount} failed` : ''}</div>
           </div>
-          <button class="btn btn-sm btn-danger" data-clear-cache="${escapeHtml(c.novelId)}" type="button">Delete</button>
+          <button class="btn" data-clear-cache="${escapeHtml(c.novelId)}" type="button">Delete</button>
         </div>`
       )
       .join('');
@@ -663,9 +730,13 @@
     const delBtn = e.target.closest('[data-delete-job]');
     if (delBtn) {
       const id = delBtn.dataset.deleteJob;
+      const card = delBtn.closest('.job-card');
+      card?.classList.add('leaving');
       try {
+        await new Promise((resolve) => setTimeout(resolve, 150));
         await apiJson(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
       } catch (err) {
+        card?.classList.remove('leaving');
         showToast(err.message, 'error');
       }
       return;
@@ -704,7 +775,9 @@
     }
   });
 
+  refreshLibraryBtn.addEventListener('animationend', () => refreshLibraryBtn.classList.remove('busy'));
   refreshLibraryBtn.addEventListener('click', async () => {
+    refreshLibraryBtn.classList.add('busy');
     try {
       const data = await apiJson('/api/downloads');
       downloads = data.downloads || [];
@@ -718,15 +791,20 @@
 
   function openModal() {
     settingsModal.classList.remove('hidden');
+    closeSettingsBtn.focus();
   }
   function closeModal() {
     settingsModal.classList.add('hidden');
+    cookieStatusBtn.focus();
   }
 
   cookieStatusBtn.addEventListener('click', openModal);
   closeSettingsBtn.addEventListener('click', closeModal);
   settingsModal.addEventListener('click', (e) => {
     if (e.target === settingsModal) closeModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !settingsModal.classList.contains('hidden')) closeModal();
   });
 
   // Allow dropping a cookies.json file straight onto the cookie textarea
@@ -738,7 +816,7 @@
     const reader = new FileReader();
     reader.onload = () => {
       cookieInput.value = String(reader.result || '');
-      showToast(`Loaded ${file.name}. Click "Import Cookies" to save.`, 'info');
+      showToast(`Loaded ${file.name}. Select "Import cookies" to save.`, 'info');
     };
     reader.readAsText(file);
   });
@@ -834,11 +912,11 @@
     if (connected) {
       backendBannerTitle.textContent = `Connected to backend (${apiBase || window.location.origin})`;
       backendBannerDesc.textContent =
-        'Ready! Drop or paste any DocLN novel link below to auto-download.';
+        'Paste or drop a novel link below to download it.';
     } else {
-      backendBannerTitle.textContent = 'Backend Not Connected Yet';
+      backendBannerTitle.textContent = 'Backend not connected';
       backendBannerDesc.innerHTML =
-        'GitHub Pages hosts the static Web UI. Start your local backend (<code>start-ui.bat</code> or <code>npm run ui</code>) or enter a deployed Node server URL below — or install the bundled Edge/Chrome Extension.';
+        'Start the local server (<code>start-ui.bat</code> or <code>npm run ui</code>), or enter the URL of a deployed backend.';
     }
   }
 
@@ -854,12 +932,12 @@
     eventSource = es;
 
     es.onopen = () => {
-      sseStatus.textContent = isStaticHost ? `Connected (${apiBase})` : 'Live connected';
+      sseStatus.textContent = isStaticHost ? `Connected (${apiBase})` : 'Connected';
       updateBackendBanner(true);
     };
 
     es.onerror = () => {
-      sseStatus.textContent = 'Backend offline — waiting...';
+      sseStatus.textContent = 'Offline, reconnecting...';
       updateBackendBanner(false);
     };
 

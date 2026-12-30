@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <meta name="color-scheme" content="light dark">
   <title>DocLN Downloader</title>
   <link rel="stylesheet" href="popup.css">
 </head>
@@ -9,7 +10,7 @@
   <div class="app-container">
     <header class="app-header">
       <div class="logo">
-        <span class="logo-icon">📖</span>
+        <span class="logo-icon"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 5.2C8.6 4 6.4 3.5 3.5 3.5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1c2.9 0 5.1.5 6.5 1.7 1.4-1.2 3.6-1.7 6.5-1.7a1 1 0 0 0 1-1v-10a1 1 0 0 0-1-1c-2.9 0-5.1.5-6.5 1.7Zm0 0v12"/></svg></span>
         <h1>DocLN Downloader</h1>
       </div>
       <span class="version">v2.0.0</span>
@@ -30,7 +31,7 @@
 
     <div class="form-container disabled" id="formContainer">
       <section class="section">
-        <h4 class="section-title">1. Output Format</h4>
+        <h4 class="section-title">Format</h4>
         <div class="format-options">
           <label class="format-btn active">
             <input type="radio" name="format" value="epub" checked>
@@ -52,7 +53,7 @@
       </section>
 
       <section class="section">
-        <h4 class="section-title">2. Chapter Scope</h4>
+        <h4 class="section-title">Chapters</h4>
         <div class="range-options">
           <label class="radio-label">
             <input type="radio" name="range" value="all" checked>
@@ -77,19 +78,19 @@
 
       <section class="section">
         <div class="slider-header">
-          <h4 class="section-title">3. Request Delay</h4>
+          <h4 class="section-title">Delay between requests</h4>
           <span class="slider-val" id="delayVal">1s</span>
         </div>
         <div class="slider-container">
           <input type="range" id="delaySlider" min="0" max="10" value="1" step="1">
           <div class="slider-labels">
-            <span>Fast (0s)</span>
-            <span>Conservative (10s)</span>
+            <span>Faster</span>
+            <span>Safer</span>
           </div>
         </div>
       </section>
 
-      <button class="btn btn-primary" id="downloadBtn" type="button">Start Download</button>
+      <button class="btn btn-primary" id="downloadBtn" type="button">Start download</button>
     </div>
 
     <div class="progress-container hidden" id="progressContainer">
@@ -103,7 +104,7 @@
       <div class="anti-ban-indicator" id="antiBanStatus">
         Downloads continue in the background even if you close this popup.
       </div>
-      <button class="btn btn-secondary" id="cancelBtn" type="button">Cancel Download</button>
+      <button class="btn btn-secondary" id="cancelBtn" type="button">Cancel</button>
     </div>
   </div>
 

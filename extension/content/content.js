@@ -417,7 +417,7 @@
     const floatBtn = document.createElement('button');
     floatBtn.id = 'docln-download-float';
     floatBtn.type = 'button';
-    floatBtn.textContent = 'Download Novel';
+    floatBtn.textContent = 'Download novel';
     floatBtn.title = 'Download this novel for offline reading';
     document.body.appendChild(floatBtn);
 
@@ -427,7 +427,7 @@
         <div id="docln-download-modal" role="dialog" aria-modal="true" aria-labelledby="docln-modal-title">
           <div class="docln-modal-header">
             <h3>DocLN Downloader</h3>
-            <button id="docln-modal-close" type="button" aria-label="Close">&times;</button>
+            <button id="docln-modal-close" type="button" aria-label="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
           </div>
           <div class="docln-modal-body">
             <div class="docln-meta-preview">
@@ -437,7 +437,7 @@
 
             <div id="docln-modal-form">
               <div class="docln-form-group">
-                <label for="docln-modal-format">Output Format</label>
+                <label for="docln-modal-format">Format</label>
                 <select id="docln-modal-format">
                   <option value="epub">EPUB (e-readers &amp; mobile)</option>
                   <option value="html">HTML (self-contained offline reader)</option>
@@ -447,7 +447,7 @@
               </div>
 
               <div class="docln-form-group">
-                <label>Chapter Scope</label>
+                <span class="docln-group-title">Chapters</span>
                 <div class="docln-radio-group">
                   <label><input type="radio" name="modal-range" value="all" checked> All</label>
                   <label><input type="radio" name="modal-range" value="volume"> Volume</label>
@@ -462,11 +462,11 @@
               </div>
 
               <div class="docln-form-group">
-                <label for="docln-modal-delay">Request Delay: <span id="docln-modal-delay-val">1s</span></label>
+                <label for="docln-modal-delay">Delay between requests: <span id="docln-modal-delay-val">1s</span></label>
                 <input type="range" id="docln-modal-delay" min="0" max="10" step="1" value="1">
               </div>
 
-              <button id="docln-modal-submit" class="docln-btn docln-btn-primary" type="button">Start Download</button>
+              <button id="docln-modal-submit" class="docln-btn docln-btn-primary" type="button">Start download</button>
             </div>
 
             <div id="docln-modal-progress" class="docln-modal-hidden">

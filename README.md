@@ -24,7 +24,7 @@ Supported export formats: **EPUB**, **HTML** (self-contained offline reader with
 
 Your browser will open **`http://127.0.0.1:3456`**:
 1. **Drop or paste** any novel link — e.g. `https://docln.net/truyen/9193-kurasu-de-nibanme-ni-kawaii-onna-no-ko-to-tomodachi-ni-natta` — anywhere on the page (chapter links are automatically converted to the full novel TOC, and multiple links per line are queued).
-2. With **Auto-download on paste/drop** enabled (default), downloading starts immediately with live chapter & image progress.
+2. With **Start automatically** enabled (default), downloading starts immediately with live chapter & image progress.
 3. When finished, files are saved in `cli/downloads/` and automatically downloaded in your browser (plus 1-click **Read HTML** / **Open Folder** buttons).
 4. Click the top-right **Cookies** pill to import Cloudflare cookies (paste JSON/header/table or drop a `cookies.json` file) or manage cached novels.
 
@@ -123,9 +123,9 @@ Directory: `extension/`
 *(Optional: to re-download bundled extension libraries `jszip` and `turndown`, run `node download-libs.js` from the repo root.)*
 
 ### Usage
-- **On-page button**: Open any novel table-of-contents page (`/truyen/<slug>`) and click **Download Novel** at the bottom-right corner.
+- **On-page button**: Open any novel table-of-contents page (`/truyen/<slug>`) and click **Download novel** at the bottom-right corner.
 - **Toolbar popup**: Click the **DocLN Downloader** extension icon on any novel page.
-- Choose **EPUB**, **HTML**, **TXT**, or **MD**, select **All**, a **Single Volume**, or a **Custom Chapter Range**, adjust request delay (`0s`–`10s`), and click **Start Download**. Downloads continue in the background even if you close the popup or switch tabs.
+- Choose **EPUB**, **HTML**, **TXT**, or **MD**, select **All**, a **Single Volume**, or a **Custom Chapter Range**, adjust request delay (`0s`–`10s`), and click **Start download**. Downloads continue in the background even if you close the popup or switch tabs.
 
 ---
 
