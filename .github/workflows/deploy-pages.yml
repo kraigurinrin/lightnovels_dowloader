@@ -61,3 +61,29 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  # Publishes the extension zip as release v<manifest version>, or refreshes it if that version exists
+  release:
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Publish extension release
+        run: |
+          ZIP=docln-downloader-extension.zip
+          (cd extension && zip -r "../$ZIP" .)
+          TAG="v$(jq -r .version extension/manifest.json)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" --clobber
+          else
+            gh release create "$TAG" "$ZIP" --target "$GITHUB_SHA" --latest \
+              --title "DocLN Downloader extension $TAG" \
+              --notes "Download **$ZIP** and unzip it. Open \`edge://extensions\` or \`chrome://extensions\`, turn on **Developer mode**, select **Load unpacked** and choose the unzipped folder. Then open https://kraigurinrin.github.io/lightnovels_dowloader/"
+          fi

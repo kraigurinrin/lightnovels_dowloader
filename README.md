@@ -1,5 +1,8 @@
 # DocLN Light Novel Downloader
 
+[![Download extension](https://img.shields.io/badge/Download-Extension_(.zip)-005fb8?style=for-the-badge)](https://github.com/kraigurinrin/lightnovels_dowloader/releases/latest/download/docln-downloader-extension.zip)
+[![Open Web UI](https://img.shields.io/badge/Open-Web_UI-0f7b0f?style=for-the-badge)](https://kraigurinrin.github.io/lightnovels_dowloader/)
+
 Toolkit for downloading Light Novels offline from **docln.net** and its mirrors (**docln.sbs**, **ln.hako.vn**).
 
 Includes three ways to download:
