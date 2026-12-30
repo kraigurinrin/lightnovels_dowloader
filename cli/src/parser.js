@@ -61,7 +61,8 @@ export function parseNovelPage(html, baseUrl = 'https://docln.net') {
     }
   });
   if (!author) {
-    author = $('.info-value a').first().text().trim() || 'Chưa rõ';
+    // Other info rows hold the status or artist, so never guess from them
+    author = 'Chưa rõ';
   }
 
   // Extract Cover Image

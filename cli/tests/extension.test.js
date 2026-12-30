@@ -39,6 +39,32 @@ describe('extension integrity checks', () => {
     assert.ok(sw.includes('A download is already in progress'));
   });
 
+  it('uses the same HTML reader as the CLI', () => {
+    const ours = fs.readFileSync(path.join(EXT_ROOT, 'lib', 'reader-html.js'), 'utf-8');
+    const cli = fs.readFileSync(path.join(CLI_ROOT, 'src', 'exporters', 'reader-html.js'), 'utf-8');
+    assert.equal(ours, cli, 'Copy cli/src/exporters/reader-html.js to extension/lib/reader-html.js');
+    const sw = fs.readFileSync(path.join(EXT_ROOT, 'background', 'service-worker.js'), 'utf-8');
+    assert.match(sw, /importScripts\([^)]*reader-html\.js/);
+  });
+
+  it('connects the GitHub Pages Web UI to the extension', () => {
+    const read = (...parts) => fs.readFileSync(path.join(...parts), 'utf-8');
+    const manifest = JSON.parse(read(EXT_ROOT, 'manifest.json'));
+    const page = 'https://kraigurinrin.github.io/lightnovels_dowloader/*';
+    assert.ok(manifest.content_scripts.some((cs) => cs.matches.includes(page)));
+    assert.ok(manifest.host_permissions.includes('https://*.hako.vip/*'), 'covers and illustrations');
+
+    const html = read(CLI_ROOT, 'public', 'index.html');
+    assert.ok(html.indexOf('extension-backend.js') < html.indexOf('app.js"'));
+
+    // Every request the page sends must be handled by the content script
+    const pageCode = read(CLI_ROOT, 'public', 'extension-backend.js');
+    const content = read(EXT_ROOT, 'content', 'content.js');
+    const types = [...pageCode.matchAll(/request\('(\w+)'/g)].map((m) => m[1]);
+    assert.deepEqual([...new Set(types)].sort(), ['cancel', 'inspect', 'start']);
+    for (const type of types) assert.ok(content.includes(`type === '${type}'`), type);
+  });
+
   it('content.js includes idempotency guard and #chapter-c-protected UTF-8 decryption', () => {
     const content = fs.readFileSync(path.join(EXT_ROOT, 'content', 'content.js'), 'utf-8');
     assert.ok(content.includes('__DOCLN_DOWNLOADER_LOADED__'));

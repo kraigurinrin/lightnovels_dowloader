@@ -23,10 +23,15 @@
 
   let apiBase = getSavedBackendUrl();
   let eventSource = null;
+  let extensionVersion = null;
+  let useExtension = false;
 
   function apiUrl(path) {
     if (!path) return '';
     if (path.startsWith('http://') || path.startsWith('https://')) return path;
+    if (useExtension && path.startsWith('/api/image-proxy?url=')) {
+      return decodeURIComponent(path.slice('/api/image-proxy?url='.length));
+    }
     return `${apiBase}${path}`;
   }
 
@@ -34,6 +39,7 @@
   const backendBanner = document.getElementById('backendBanner');
   const backendBannerTitle = document.getElementById('backendBannerTitle');
   const backendBannerDesc = document.getElementById('backendBannerDesc');
+  const extensionSteps = document.getElementById('extensionSteps');
   const backendUrlInput = document.getElementById('backendUrlInput');
   const connectBackendBtn = document.getElementById('connectBackendBtn');
   const globalDropOverlay = document.getElementById('globalDropOverlay');
@@ -130,6 +136,7 @@
   }
 
   async function apiJson(url, options = {}) {
+    if (useExtension) return extensionBackend.api(url, options);
     const res = await fetch(apiUrl(url), {
       headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
       ...options
@@ -898,26 +905,49 @@
 
   function updateBackendBanner(connected) {
     if (!backendBanner) return;
-    if (!isStaticHost && connected) {
+    if (connected || useExtension) {
       backendBanner.classList.add('hidden');
       return;
     }
 
     backendBanner.classList.remove('hidden');
-    backendBanner.classList.toggle('connected', connected);
-    if (backendUrlInput && !backendUrlInput.value) {
-      backendUrlInput.value = apiBase || 'http://127.0.0.1:3456';
-    }
-
-    if (connected) {
-      backendBannerTitle.textContent = `Connected to backend (${apiBase || window.location.origin})`;
+    if (isStaticHost) {
+      backendBannerTitle.textContent = 'Install the extension to download from this page';
       backendBannerDesc.textContent =
-        'Paste or drop a novel link below to download it.';
-    } else {
-      backendBannerTitle.textContent = 'Backend not connected';
-      backendBannerDesc.innerHTML =
-        'Start the local server (<code>start-ui.bat</code> or <code>npm run ui</code>), or enter the URL of a deployed backend.';
+        'DocLN does not let other websites read its pages. The browser extension can, so no server is needed.';
+      extensionSteps.classList.remove('hidden');
     }
+  }
+
+  // --- Serverless mode through the browser extension ---
+
+  const extensionBackend = isStaticHost
+    ? window.createExtensionBackend({
+        onReady: (version) => {
+          extensionVersion = version;
+          // Prefer a server that is already running, but do not wait long for it
+          setTimeout(() => {
+            if (eventSource?.readyState !== EventSource.OPEN) enableExtension();
+          }, 1200);
+        },
+        onJob: handleJobUpdate,
+        onRemove: (id) => {
+          jobsMap.delete(id);
+          jobsOrder = jobsOrder.filter((jobId) => jobId !== id);
+          renderJobs();
+        }
+      })
+    : null;
+
+  function enableExtension() {
+    if (useExtension) return;
+    useExtension = true;
+    eventSource?.close();
+    eventSource = null;
+    initialSnapshotLoaded = true;
+    document.body.classList.add('no-server');
+    sseStatus.textContent = `Using extension ${extensionVersion}`;
+    updateBackendBanner(false);
   }
 
   function connectSSE() {
@@ -937,7 +967,11 @@
     };
 
     es.onerror = () => {
-      sseStatus.textContent = 'Offline, reconnecting...';
+      if (extensionVersion) {
+        enableExtension();
+        return;
+      }
+      sseStatus.textContent = isStaticHost ? 'Not connected' : 'Offline, reconnecting...';
       updateBackendBanner(false);
     };
 
@@ -997,10 +1031,6 @@
       connectSSE();
       showToast(`Connecting to ${apiBase}...`, 'info');
     });
-  }
-
-  if (isStaticHost) {
-    updateBackendBanner(false);
   }
 
   loadPrefs();

@@ -1,6 +1,7 @@
 // Background Service Worker for DocLN Downloader (Manifest V3)
 importScripts('../lib/jszip.min.js');
 importScripts('../lib/turndown.js');
+importScripts('../lib/reader-html.js');
 
 let downloadState = {
   isDownloading: false,
@@ -14,6 +15,30 @@ let downloadState = {
 };
 
 let keepAliveTimer = null;
+// Identifies the current download, so a cancelled one can never touch its successor
+let currentRun = 0;
+
+const FETCH_HOSTS = ['docln.net', 'docln.sbs', 'ln.hako.vn', 'hako.vip'];
+
+/**
+ * Fetches a DocLN page or image for a content script. The Web UI page on GitHub cannot
+ * do this itself because DocLN does not allow other sites to read it.
+ */
+async function fetchForPage(url, asImage) {
+  const parsed = new URL(url);
+  const allowed =
+    parsed.protocol === 'https:' &&
+    FETCH_HOSTS.some((host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`));
+  if (!allowed) throw new Error(`Not a DocLN address: ${parsed.hostname}`);
+
+  const res = await fetch(parsed.href, { credentials: 'include', signal: AbortSignal.timeout(20000) });
+  const result = { status: res.status, retryAfter: res.headers.get('retry-after'), finalUrl: res.url };
+  if (!asImage) return { ...result, text: await res.text() };
+
+  const mime = (res.headers.get('content-type') || '').split(';')[0].trim();
+  if (!res.ok || !mime.startsWith('image/')) throw new Error(`Could not load image (HTTP ${res.status})`);
+  return { ...result, mime, base64: bytesToBase64(new Uint8Array(await res.arrayBuffer())) };
+}
 
 function startKeepAlive() {
   stopKeepAlive();
@@ -45,11 +70,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (downloadState.isDownloading) {
       downloadState.cancelRequested = true;
       downloadState.isDownloading = false;
+      currentRun++;
       stopKeepAlive();
       broadcastProgress({ status: 'cancelled', chapterTitle: 'Download cancelled.' });
     }
     sendResponse({ success: true });
     return false;
+  }
+
+  if (message.action === 'fetchForPage') {
+    fetchForPage(message.url, message.asImage)
+      .then((data) => sendResponse({ success: true, data }))
+      .catch((err) => sendResponse({ success: false, error: err.message }));
+    return true;
   }
 
   if (message.action === 'startDownload') {
@@ -124,7 +157,10 @@ function sanitizeFilename(name, maxLength = 120) {
  * Encodes a UTF-8 string to base64 safely using TextEncoder without call-stack limits.
  */
 function stringToBase64(str) {
-  const bytes = new TextEncoder().encode(str);
+  return bytesToBase64(new TextEncoder().encode(str));
+}
+
+function bytesToBase64(bytes) {
   let binary = '';
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -158,7 +194,10 @@ function sendTabMessage(tabId, payload) {
 
 // Main download coordinator
 async function startDownloadProcess(config) {
-  const { novelMetadata, format, startIndex, endIndex, delay = 1000 } = config;
+  const { novelMetadata, format, startIndex, endIndex, delay = 1000, splitByVolume = false } = config;
+  const formats = String(format).split(',');
+  const run = ++currentRun;
+  const isCancelled = () => run !== currentRun;
   const list = novelMetadata.chapters.slice(startIndex, endIndex + 1);
 
   let tabId = config.tabId;
@@ -195,21 +234,20 @@ async function startDownloadProcess(config) {
 
   const downloadedChapters = [];
   let failedCount = 0;
+  let usedNetwork = false;
 
   try {
     for (let i = 0; i < list.length; i++) {
-      if (downloadState.cancelRequested) {
-        return;
-      }
+      if (isCancelled()) return;
 
       const chap = list[i];
 
       // Optional delay between requests (skipped for the first chapter and when delay === 0)
-      if (i > 0 && delay > 0) {
+      if (usedNetwork && delay > 0) {
         const jitter = delay >= 2000 ? Math.floor(Math.random() * 1000 - 500) : 0;
         let remaining = Math.max(250, delay + jitter);
         while (remaining > 0) {
-          if (downloadState.cancelRequested) return;
+          if (isCancelled()) return;
           broadcastProgress({
             status: 'waiting',
             chapterTitle: `Next: ${chap.title}`,
@@ -221,12 +259,13 @@ async function startDownloadProcess(config) {
         }
       }
 
-      if (downloadState.cancelRequested) return;
+      if (isCancelled()) return;
 
       broadcastProgress({
         status: 'downloading',
         chapterTitle: `Downloading: ${chap.title}`,
         current: i + 1,
+        failedCount,
         delayRemaining: 0
       });
 
@@ -234,6 +273,8 @@ async function startDownloadProcess(config) {
         action: 'fetchAndParseChapter',
         url: chap.url
       });
+      if (isCancelled()) return;
+      usedNetwork = !result?.fromCache;
 
       if (result && result.success) {
         downloadedChapters.push({
@@ -241,7 +282,8 @@ async function startDownloadProcess(config) {
           volumeTitle: chap.volumeTitle || 'Mục lục',
           volumeIndex: chap.volumeIndex ?? 0,
           paragraphs: result.data.paragraphs,
-          htmlContent: result.data.htmlContent
+          htmlContent: result.data.htmlContent,
+          blocks: result.data.blocks
         });
       } else {
         failedCount++;
@@ -259,23 +301,52 @@ async function startDownloadProcess(config) {
       }
     }
 
-    if (downloadState.cancelRequested) return;
+    if (isCancelled()) return;
 
-    // Fetch cover image via the originating tab for offline embedding (EPUB & HTML)
-    let coverAsset = null;
-    if ((format === 'epub' || format === 'html') && novelMetadata.coverUrl) {
-      broadcastProgress({ status: 'compiling', chapterTitle: 'Downloading cover image...' });
-      const coverRes = await sendTabMessage(tabId, {
-        action: 'fetchImageAsset',
-        url: novelMetadata.coverUrl
-      });
-      if (coverRes && coverRes.success && coverRes.data?.base64) {
-        coverAsset = coverRes.data;
+    // Embed the cover and illustrations for offline reading (EPUB & HTML)
+    const images = new Map();
+    if (config.images !== false && formats.some((f) => f === 'epub' || f === 'html')) {
+      const urls = new Set([novelMetadata.coverUrl]);
+      for (const chap of downloadedChapters) {
+        for (const block of chap.blocks || []) urls.add(block.image);
+      }
+      urls.delete(undefined);
+      urls.delete(null);
+      urls.delete('');
+      let done = 0;
+      for (const url of urls) {
+        if (isCancelled()) return;
+        broadcastProgress({ status: 'compiling', chapterTitle: `Downloading images: ${++done}/${urls.size}` });
+        try {
+          images.set(url, await fetchForPage(url, true));
+        } catch (err) {
+          console.warn('[Background] Image skipped:', url, err.message);
+        }
       }
     }
 
-    broadcastProgress({ status: 'compiling', chapterTitle: `Generating ${format.toUpperCase()} file...` });
-    await compileAndDownload(novelMetadata, downloadedChapters, format, coverAsset);
+    const parts = [];
+    if (splitByVolume) {
+      const byVolume = new Map();
+      for (const chap of downloadedChapters) {
+        const key = `${chap.volumeIndex}::${chap.volumeTitle}`;
+        if (!byVolume.has(key)) byVolume.set(key, []);
+        byVolume.get(key).push(chap);
+      }
+      for (const chaps of byVolume.values()) {
+        parts.push([{ ...novelMetadata, title: `${novelMetadata.title} - ${chaps[0].volumeTitle}` }, chaps]);
+      }
+    } else {
+      parts.push([novelMetadata, downloadedChapters]);
+    }
+
+    for (const fmt of formats) {
+      for (const [meta, chaps] of parts) {
+        if (isCancelled()) return;
+        broadcastProgress({ status: 'compiling', chapterTitle: `Generating ${fmt.toUpperCase()} file...` });
+        await compileAndDownload(meta, chaps, fmt, images, config.saveAs !== false);
+      }
+    }
 
     const okCount = downloadedChapters.length - failedCount;
     const summary =
@@ -283,17 +354,39 @@ async function startDownloadProcess(config) {
         ? `Done! ${okCount}/${downloadedChapters.length} chapters saved (${failedCount} failed).`
         : `Download complete! (${okCount} chapters)`;
 
-    broadcastProgress({ status: 'completed', chapterTitle: summary });
+    downloadState.isDownloading = false;
+    broadcastProgress({ status: 'completed', chapterTitle: summary, failedCount });
   } catch (err) {
     console.error('[Background Export Error]', err);
+    if (isCancelled()) return;
+    downloadState.isDownloading = false;
     broadcastProgress({ status: 'error', chapterTitle: `Export error: ${err.message}` });
   } finally {
-    downloadState.isDownloading = false;
-    stopKeepAlive();
+    if (!isCancelled()) {
+      downloadState.isDownloading = false;
+      stopKeepAlive();
+    }
   }
 }
 
-async function compileAndDownload(novelMetadata, chapters, format, coverAsset = null) {
+/**
+ * Renders a chapter's text and illustrations, in order, as well-formed XHTML.
+ * imageSrc maps an image URL to its embedded source; images without one are left out.
+ */
+function renderBlocks(chapter, imageSrc) {
+  const blocks = chapter.blocks?.length ? chapter.blocks : chapter.paragraphs.map((text) => ({ text }));
+  return blocks
+    .map((block) => {
+      if (!block.image) return `<p>${escapeXml(block.text)}</p>`;
+      const src = imageSrc(block.image);
+      return src ? `<p class="illustration"><img src="${escapeXml(src)}" alt="" /></p>` : '';
+    })
+    .filter(Boolean)
+    .join('\n    ');
+}
+
+async function compileAndDownload(novelMetadata, chapters, format, images = new Map(), saveAs = true) {
+  const coverAsset = images.get(novelMetadata.coverUrl) || null;
   const safeTitle = sanitizeFilename(novelMetadata.title);
   const sourceUrl = novelMetadata.sourceUrl || 'https://docln.net';
   const dateStr = new Date().toLocaleDateString('vi-VN');
@@ -329,7 +422,7 @@ async function compileAndDownload(novelMetadata, chapters, format, coverAsset = 
     await chrome.downloads.download({
       url,
       filename: `${safeTitle}.txt`,
-      saveAs: true
+      saveAs
     });
     return;
   }
@@ -366,161 +459,37 @@ async function compileAndDownload(novelMetadata, chapters, format, coverAsset = 
     await chrome.downloads.download({
       url,
       filename: `${safeTitle}.md`,
-      saveAs: true
+      saveAs
     });
     return;
   }
 
   if (format === 'html') {
-    const volumeGroups = [];
-    const groupMap = new Map();
-    chapters.forEach((c, idx) => {
-      const volTitle = c.volumeTitle || 'Mục lục';
-      const key = `${c.volumeIndex ?? 0}::${volTitle}`;
-      if (!groupMap.has(key)) {
-        const g = { title: volTitle, items: [] };
-        groupMap.set(key, g);
-        volumeGroups.push(g);
-      }
-      groupMap.get(key).items.push({ chap: c, idx });
+    const html = buildReaderHtml({
+      title: novelMetadata.title,
+      author: novelMetadata.author,
+      sourceUrl: novelMetadata.sourceUrl || novelMetadata.url,
+      description: novelMetadata.description,
+      coverSrc: coverAsset
+        ? `data:${coverAsset.mime};base64,${coverAsset.base64}`
+        : novelMetadata.coverUrl || '',
+      storageKey: `docln_reader_${safeTitle.slice(0, 48)}`,
+      chapters: chapters.map((c) => ({
+        title: c.title,
+        volumeTitle: c.volumeTitle,
+        volumeIndex: c.volumeIndex,
+        bodyHtml: renderBlocks(c, (url) => {
+          const asset = images.get(url);
+          return asset ? `data:${asset.mime};base64,${asset.base64}` : url;
+        })
+      }))
     });
-
-    const tocHtml = volumeGroups
-      .map(
-        (g) => `
-      <details open style="margin-bottom:8px;">
-        <summary style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--accent);padding:6px 8px;cursor:pointer;">${escapeXml(g.title)} (${g.items.length})</summary>
-        ${g.items
-          .map(
-            ({ chap, idx }) =>
-              `<a href="#chapter-${idx + 1}" class="toc-link" data-chapter="chapter-${idx + 1}">${escapeXml(chap.title)}</a>`
-          )
-          .join('')}
-      </details>`
-      )
-      .join('');
-
-    const sectionsHtml = chapters
-      .map(
-        (c, idx) => `
-      <section id="chapter-${idx + 1}" class="card chapter-section">
-        <div class="chapter-meta"><span class="badge">${escapeXml(c.volumeTitle)}</span><span>#${idx + 1}/${chapters.length}</span></div>
-        <h2 class="chapter-heading">${escapeXml(c.title)}</h2>
-        <hr class="divider" />
-        <div class="chapter-body">
-          ${c.paragraphs.map((p) => `<p>${escapeXml(p)}</p>`).join('\n')}
-        </div>
-      </section>`
-      )
-      .join('\n');
-
-    const coverSrc = coverAsset
-      ? `data:${coverAsset.mime};base64,${coverAsset.base64}`
-      : novelMetadata.coverUrl || '';
-
-    const html = `<!DOCTYPE html>
-<html lang="vi" data-theme="dark">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${escapeXml(novelMetadata.title)} - Light Novel Offline</title>
-  <style>
-    :root, [data-theme="dark"] { --bg:#0f172a; --panel:#162033; --card:#1e293b; --border:rgba(255,255,255,0.1); --text:#f1f5f9; --muted:#94a3b8; --primary:#38bdf8; --accent:#ec4899; }
-    [data-theme="light"] { --bg:#f8fafc; --panel:#ffffff; --card:#ffffff; --border:rgba(15,23,42,0.1); --text:#1e293b; --muted:#64748b; --primary:#0284c7; --accent:#db2777; }
-    [data-theme="sepia"] { --bg:#f4ecd8; --panel:#efe3c6; --card:#fbf6e9; --border:rgba(91,70,54,0.18); --text:#3d2f22; --muted:#786049; --primary:#9a5b25; --accent:#b45309; }
-    * { box-sizing:border-box; margin:0; padding:0; }
-    body { background:var(--bg); color:var(--text); font-family:Georgia,serif; font-size:var(--fs,1.12rem); line-height:1.8; display:flex; height:100vh; overflow:hidden; }
-    .sidebar { width:300px; background:var(--panel); border-right:1px solid var(--border); display:flex; flex-direction:column; flex-shrink:0; z-index:20; transition:transform 0.25s; }
-    .toc { overflow-y:auto; flex-grow:1; padding:8px; }
-    .toc-link { display:block; padding:7px 10px; border-radius:6px; color:var(--text); text-decoration:none; font-family:system-ui,sans-serif; font-size:13px; }
-    .toc-link:hover { background:var(--border); }
-    .toc-link.active { background:var(--primary); color:#fff; }
-    main { flex-grow:1; overflow-y:auto; padding:2rem; scroll-behavior:smooth; }
-    .container { max-width:800px; margin:0 auto; padding-bottom:4rem; }
-    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:2.2rem; margin-bottom:2.5rem; }
-    .chapter-meta { display:flex; justify-content:space-between; font-family:system-ui,sans-serif; font-size:12px; color:var(--muted); margin-bottom:8px; }
-    .badge { color:var(--accent); font-weight:700; text-transform:uppercase; }
-    .chapter-heading { font-family:system-ui,sans-serif; font-size:1.6rem; margin-bottom:1rem; }
-    .divider { border:0; height:1px; background:linear-gradient(to right,var(--primary),transparent); margin-bottom:1.5rem; }
-    .chapter-body p { margin-bottom:1.2rem; text-align:justify; }
-    .controls { display:flex; gap:6px; padding:10px 14px; border-bottom:1px solid var(--border); flex-wrap:wrap; }
-    .controls button, .mobile-bar button { background:transparent; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 8px; cursor:pointer; font-family:system-ui,sans-serif; font-size:12px; }
-    .mobile-bar { display:none; padding:10px 14px; background:var(--panel); border-bottom:1px solid var(--border); align-items:center; justify-content:space-between; font-family:system-ui,sans-serif; }
-    @media (max-width:800px) {
-      body { flex-direction:column; }
-      .mobile-bar { display:flex; }
-      .sidebar { position:fixed; top:0; left:0; bottom:0; width:82vw; max-width:300px; transform:translateX(-100%); }
-      .sidebar.open { transform:translateX(0); }
-      main { padding:1rem; }
-      .card { padding:1.3rem; }
-    }
-  </style>
-</head>
-<body>
-  <div class="mobile-bar">
-    <button id="menuBtn" type="button">☰ Mục lục</button>
-    <strong>${escapeXml(novelMetadata.title)}</strong>
-  </div>
-  <aside id="sidebar" class="sidebar">
-    <div style="padding:16px;border-bottom:1px solid var(--border);font-family:system-ui,sans-serif;">
-      <h3 style="font-size:15px;">${escapeXml(novelMetadata.title)}</h3>
-      <p style="font-size:12px;color:var(--muted);margin-top:4px;">Tác giả: ${escapeXml(novelMetadata.author || 'Chưa rõ')}</p>
-    </div>
-    <div class="controls">
-      <button data-t="dark" type="button">Dark</button>
-      <button data-t="sepia" type="button">Sepia</button>
-      <button data-t="light" type="button">Light</button>
-      <button id="fDec" type="button">A-</button>
-      <button id="fInc" type="button">A+</button>
-    </div>
-    <nav class="toc">${tocHtml}</nav>
-  </aside>
-  <main id="main">
-    <div class="container">
-      <div style="text-align:center;margin-bottom:3rem;">
-        ${coverSrc ? `<img src="${escapeXml(coverSrc)}" alt="Bìa truyện" style="max-width:220px;border-radius:10px;margin-bottom:1rem;" />` : ''}
-        <h1 style="font-family:system-ui,sans-serif;font-size:2rem;">${escapeXml(novelMetadata.title)}</h1>
-        <p style="color:var(--muted);font-family:system-ui,sans-serif;">Tác giả: ${escapeXml(novelMetadata.author || 'Chưa rõ')}</p>
-        ${novelMetadata.description ? `<div class="card" style="text-align:left;margin-top:1.5rem;"><h3 style="font-family:system-ui,sans-serif;color:var(--primary);margin-bottom:0.75rem;">Tóm tắt</h3><p>${escapeXml(novelMetadata.description).replace(/\r?\n/g, '<br>')}</p></div>` : ''}
-      </div>
-      ${sectionsHtml}
-    </div>
-  </main>
-  <script>
-    (function(){
-      var root=document.documentElement, sb=document.getElementById('sidebar'), fs=1.12;
-      document.querySelectorAll('[data-t]').forEach(function(b){ b.onclick=function(){ root.setAttribute('data-theme',b.dataset.t); }; });
-      document.getElementById('fDec').onclick=function(){ fs=Math.max(0.85,fs-0.1); root.style.setProperty('--fs',fs+'rem'); };
-      document.getElementById('fInc').onclick=function(){ fs=Math.min(1.75,fs+0.1); root.style.setProperty('--fs',fs+'rem'); };
-      document.getElementById('menuBtn').onclick=function(){ sb.classList.toggle('open'); };
-      var links=Array.from(document.querySelectorAll('.toc-link'));
-      links.forEach(function(a){ a.onclick=function(){ sb.classList.remove('open'); }; });
-      var map=new Map(links.map(function(a){ return [a.dataset.chapter,a]; }));
-      var active='';
-      if('IntersectionObserver' in window){
-        var obs=new IntersectionObserver(function(entries){
-          var vis=entries.filter(function(e){return e.isIntersecting;}).sort(function(a,b){return a.boundingClientRect.top-b.boundingClientRect.top;});
-          if(vis.length){
-            var id=vis[0].target.id;
-            if(id!==active){
-              if(map.get(active)) map.get(active).classList.remove('active');
-              active=id;
-              if(map.get(id)){ map.get(id).classList.add('active'); map.get(id).scrollIntoView({block:'nearest'}); }
-            }
-          }
-        },{root:document.getElementById('main'),rootMargin:'-10% 0px -75% 0px'});
-        document.querySelectorAll('.chapter-section').forEach(function(s){obs.observe(s);});
-      }
-    })();
-  </script>
-</body>
-</html>`;
 
     const url = 'data:text/html;charset=utf-8;base64,' + stringToBase64(html);
     await chrome.downloads.download({
       url,
       filename: `${safeTitle}.html`,
-      saveAs: true
+      saveAs
     });
     return;
   }
@@ -551,6 +520,8 @@ h1, h2, h3 { font-family: sans-serif; line-height: 1.25; text-align: center; }
 p { margin: 0 0 0.9em 0; text-indent: 1.2em; text-align: justify; }
 .chapter-meta { font-family: sans-serif; font-size: 0.85em; text-align: center; color: #666; text-transform: uppercase; margin-bottom: 0.4em; }
 .cover-wrap { text-align: center; margin-bottom: 1.5em; }
+.illustration { text-align: center; text-indent: 0; }
+.illustration img { max-width: 100%; height: auto; }
 .cover-wrap img { max-width: 75%; height: auto; }
 .summary { text-indent: 0; margin-top: 1.5em; }`
     );
@@ -596,6 +567,21 @@ p { margin: 0 0 0.9em 0; text-indent: 1.2em; text-align: justify; }
     manifestItems.push('<item id="title" href="xhtml/title.xhtml" media-type="application/xhtml+xml"/>');
     spineItems.push('<itemref idref="title"/>');
 
+    // Illustrations used by these chapters
+    const imagePaths = new Map();
+    for (const c of chapters) {
+      for (const { image } of c.blocks || []) {
+        const asset = images.get(image);
+        if (!asset || imagePaths.has(image)) continue;
+        const relPath = `images/img_${imagePaths.size + 1}.${mimeToExt(asset.mime)}`;
+        zip.file(`OEBPS/${relPath}`, asset.base64, { base64: true });
+        manifestItems.push(
+          `<item id="img_${imagePaths.size + 1}" href="${relPath}" media-type="${escapeXml(asset.mime)}"/>`
+        );
+        imagePaths.set(image, `../${relPath}`);
+      }
+    }
+
     // 5. Chapters
     chapters.forEach((c, idx) => {
       const filename = `chapter_${idx + 1}.xhtml`;
@@ -612,7 +598,7 @@ p { margin: 0 0 0.9em 0; text-indent: 1.2em; text-align: justify; }
   <h2>${escapeXml(c.title)}</h2>
   <hr style="width: 30%; border: 0; border-top: 1px solid #ccc; margin: 1.2em auto;" />
   <div class="chapter-body">
-    ${c.paragraphs.map((p) => `<p>${escapeXml(p)}</p>`).join('\n    ')}
+    ${renderBlocks(c, (url) => imagePaths.get(url))}
   </div>
 </body>
 </html>`;
@@ -680,7 +666,7 @@ p { margin: 0 0 0.9em 0; text-indent: 1.2em; text-align: justify; }
     await chrome.downloads.download({
       url,
       filename: `${safeTitle}.epub`,
-      saveAs: true
+      saveAs
     });
   }
 }

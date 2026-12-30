@@ -103,54 +103,56 @@
 
   // --- 1. Parser Functions ---
 
-  function extractBackgroundUrl(elem) {
+  function extractBackgroundUrl(elem, baseUrl) {
     if (!elem) return '';
     const bg = window.getComputedStyle(elem).backgroundImage || elem.style?.backgroundImage || '';
     const match = bg.match(/url\(['"]?([^'")]+)['"]?\)/i);
-    return match ? resolveUrl(match[1]) || '' : '';
+    return match ? resolveUrl(match[1], baseUrl) || '' : '';
   }
 
-  function extractNovelMetadata() {
+  function extractNovelMetadata(doc = document, pageUrl = window.location.href) {
     const title =
-      document.querySelector('.series-name a')?.textContent?.trim() ||
-      document.querySelector('.series-name')?.textContent?.trim() ||
-      document.querySelector('h1')?.textContent?.trim() ||
-      document.title.split('-')[0].trim() ||
+      doc.querySelector('.series-name a')?.textContent?.trim() ||
+      doc.querySelector('.series-name')?.textContent?.trim() ||
+      doc.querySelector('h1')?.textContent?.trim() ||
+      doc.title.split('-')[0].trim() ||
       'Untitled Novel';
 
     let author = '';
-    document.querySelectorAll('.info-item').forEach((item) => {
+    doc.querySelectorAll('.info-item').forEach((item) => {
       const name = item.querySelector('.info-name')?.textContent || '';
       if (name.includes('Tác giả') || name.includes('Author')) {
         author = item.querySelector('.info-value')?.textContent?.trim()?.replace(/\s+/g, ' ') || '';
       }
     });
     if (!author) {
-      author = document.querySelector('.info-value a')?.textContent?.trim() || 'Chưa rõ';
+      // Other info rows hold the status or artist, so never guess from them
+      author = 'Chưa rõ';
     }
 
-    let coverUrl = extractBackgroundUrl(document.querySelector('.series-cover .img-in-ratio'));
+    let coverUrl = extractBackgroundUrl(doc.querySelector('.series-cover .img-in-ratio'), pageUrl);
     if (!coverUrl) {
-      const coverImg = document.querySelector('.series-cover img');
+      const coverImg = doc.querySelector('.series-cover img');
       if (coverImg) {
         coverUrl =
           resolveUrl(
             coverImg.getAttribute('data-src') ||
               coverImg.getAttribute('data-original') ||
-              coverImg.getAttribute('src')
+              coverImg.getAttribute('src'),
+            pageUrl
           ) || '';
       }
     }
 
     const description =
-      document.querySelector('.summary-content')?.textContent?.trim() ||
-      document.querySelector('.summary-markdown')?.textContent?.trim() ||
+      doc.querySelector('.summary-content')?.textContent?.trim() ||
+      doc.querySelector('.summary-markdown')?.textContent?.trim() ||
       '';
 
     const volumes = [];
     const chapters = [];
 
-    document.querySelectorAll('.volume-list').forEach((volElem, volIdx) => {
+    doc.querySelectorAll('.volume-list').forEach((volElem, volIdx) => {
       const volTitle =
         volElem.querySelector('.sect-title, .volume-title')?.textContent?.trim()?.replace(/\s+/g, ' ') ||
         `Tập ${volIdx + 1}`;
@@ -166,7 +168,7 @@
           chapElem.querySelector('.chapter-name, .chapter-title')?.textContent?.trim() ||
           link?.textContent?.trim();
 
-        const fullUrl = resolveUrl(href);
+        const fullUrl = resolveUrl(href, pageUrl);
         if (fullUrl) {
           chapters.push({
             title: chapTitle || `Chương ${chapters.length + 1}`,
@@ -191,10 +193,10 @@
 
     if (chapters.length === 0) {
       const seen = new Set();
-      document.querySelectorAll('a').forEach((link) => {
+      doc.querySelectorAll('a').forEach((link) => {
         const href = link.getAttribute('href');
         if (href && /\/c\d+/.test(href) && (href.includes('/truyen/') || href.includes('/hako/'))) {
-          const fullUrl = resolveUrl(href);
+          const fullUrl = resolveUrl(href, pageUrl);
           const text = link.textContent.trim();
           if (fullUrl && text && !seen.has(fullUrl)) {
             seen.add(fullUrl);
@@ -224,7 +226,7 @@
       author,
       coverUrl,
       description,
-      sourceUrl: window.location.href,
+      sourceUrl: pageUrl,
       volumes,
       chapters
     };
@@ -307,10 +309,24 @@
       }
     }
 
+    // Text and illustrations in reading order, for the EPUB and HTML exports
+    let blocks = [];
+    contentArea.querySelectorAll('p, img').forEach((elem) => {
+      if (elem.tagName === 'IMG') {
+        blocks.push({ image: elem.getAttribute('src') });
+      } else if (elem.textContent.trim()) {
+        blocks.push({ text: elem.textContent.trim() });
+      }
+    });
+    if (!blocks.some((block) => block.text)) {
+      blocks = [...paragraphs.map((text) => ({ text })), ...blocks];
+    }
+
     return {
       title,
       volumeTitle,
       paragraphs,
+      blocks,
       htmlContent: contentArea.innerHTML?.trim() || '',
       images
     };
@@ -320,13 +336,118 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  // --- Web UI on GitHub Pages: download without a server ---
+
+  const IS_WEB_UI = window.location.hostname === 'kraigurinrin.github.io';
+  const MIRRORS = ['docln.net', 'docln.sbs', 'ln.hako.vn'];
+  // Chapters already loaded by this page, so a retry only fetches what is missing
+  const chapterCache = new Map();
+
+  function sendToWorker(message) {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage(message, (res) => {
+        if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+        else if (!res?.success) reject(new Error(res?.error || 'The extension did not respond.'));
+        else resolve(res.data);
+      });
+    });
+  }
+
+  /** Fetches a DocLN page: directly on DocLN itself, through the extension on the Web UI. */
+  async function fetchPageText(url) {
+    if (IS_WEB_UI) return sendToWorker({ action: 'fetchForPage', url });
+    const res = await fetch(url, { credentials: 'include' });
+    return { status: res.status, retryAfter: res.headers.get('retry-after'), finalUrl: res.url, text: await res.text() };
+  }
+
+  async function inspectNovelUrl(rawUrl, mirror = 'auto') {
+    const url = new URL(rawUrl);
+    if (!MIRRORS.includes(url.hostname)) {
+      throw new Error(`Not a DocLN link. Supported sites: ${MIRRORS.join(', ')}.`);
+    }
+    url.protocol = 'https:';
+    url.hash = '';
+    const chapterMatch = url.pathname.match(/^(\/truyen\/[^/]+)\/c\d+/i);
+    if (chapterMatch) {
+      url.pathname = chapterMatch[1];
+      url.search = '';
+    }
+
+    let hosts = [url.hostname];
+    if (mirror === 'auto') hosts = [...new Set([url.hostname, ...MIRRORS])];
+    else if (mirror !== 'original') hosts = [mirror];
+
+    let lastError;
+    for (const host of hosts) {
+      url.hostname = host;
+      try {
+        for (let attempt = 1; ; attempt++) {
+          const page = await fetchPageText(url.href);
+          if (page.status === 429 && attempt < 3) {
+            await sleep(Math.min((Number(page.retryAfter) || 5) * 1000, 30000));
+            continue;
+          }
+          if (CLOUDFLARE_MARKERS.some((m) => page.text.includes(m))) {
+            throw new Error(`Cloudflare is checking your browser. Open ${host} in a tab, pass the check, then try again.`);
+          }
+          if (page.status !== 200) throw new Error(`${host} answered HTTP ${page.status}`);
+          const doc = new DOMParser().parseFromString(page.text, 'text/html');
+          const novel = extractNovelMetadata(doc, url.href);
+          if (novel.chapters.length === 0) throw new Error('No chapters found at this link.');
+          return { ...novel, host, normalizedFromChapter: Boolean(chapterMatch) };
+        }
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError;
+  }
+
+  function connectWebUi() {
+    const post = (message) =>
+      window.postMessage({ source: 'docln-extension', ...message }, window.location.origin);
+    const announce = () => post({ type: 'ready', version: chrome.runtime.getManifest().version });
+
+    window.addEventListener('message', async (event) => {
+      if (event.source !== window || event.data?.source !== 'docln-page') return;
+      const { id, type, payload } = event.data;
+      if (type === 'hello') {
+        announce();
+        return;
+      }
+      try {
+        let data = null;
+        if (type === 'inspect') {
+          data = await inspectNovelUrl(payload.url, payload.mirror);
+        } else if (type === 'start') {
+          await sendToWorker({ ...payload, action: 'startDownload', tabId: null, saveAs: false });
+        } else if (type === 'cancel') {
+          await sendToWorker({ action: 'cancelDownload' });
+        } else {
+          throw new Error(`Unknown request: ${type}`);
+        }
+        post({ type: 'reply', id, data });
+      } catch (err) {
+        post({ type: 'reply', id, error: err.message });
+      }
+    });
+
+    chrome.runtime.onMessage.addListener((message) => {
+      if (message.action === 'downloadProgress') post({ type: 'progress', data: message.data });
+      return false;
+    });
+    announce();
+  }
+
+  if (IS_WEB_UI) connectWebUi();
+
   async function fetchChapterWithRetry(url, maxRetries = 4) {
     let lastError = null;
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
-        const res = await fetch(url, { credentials: 'include' });
+        const res = await fetchPageText(url);
         if (res.status === 429) {
-          const retryAfterSec = Number(res.headers.get('retry-after'));
+          const retryAfterSec = Number(res.retryAfter);
           const waitMs =
             Number.isFinite(retryAfterSec) && retryAfterSec > 0
               ? Math.min(retryAfterSec * 1000, 30000)
@@ -337,11 +458,10 @@
           }
           throw new Error('HTTP 429 (Rate Limited)');
         }
-        if (!res.ok) {
+        if (res.status < 200 || res.status >= 300) {
           throw new Error(`HTTP ${res.status}`);
         }
-        const htmlText = await res.text();
-        return parseChapterContent(htmlText, url);
+        return parseChapterContent(res.text, url);
       } catch (err) {
         lastError = err;
         if (err.message.includes('Cloudflare') || attempt >= maxRetries) {
@@ -351,26 +471,6 @@
       }
     }
     throw lastError || new Error('Failed to fetch chapter');
-  }
-
-  async function fetchImageAsBase64(imageUrl) {
-    const res = await fetch(imageUrl, { credentials: 'include' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const contentType = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
-    if (!contentType.startsWith('image/')) {
-      throw new Error(`Not an image (${contentType})`);
-    }
-    const buf = await res.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
-    }
-    return {
-      base64: btoa(binary),
-      mime: contentType
-    };
   }
 
   // --- 2. Extension Message Listener ---
@@ -387,19 +487,20 @@
     }
 
     if (message.action === 'fetchAndParseChapter') {
+      const cached = chapterCache.get(message.url);
+      if (cached) {
+        sendResponse({ success: true, data: cached, fromCache: true });
+        return false;
+      }
       fetchChapterWithRetry(message.url)
-        .then((parsed) => sendResponse({ success: true, data: parsed }))
+        .then((parsed) => {
+          if (IS_WEB_UI) chapterCache.set(message.url, parsed);
+          sendResponse({ success: true, data: parsed });
+        })
         .catch((err) => {
           console.error('[DocLN Downloader] Failed to fetch chapter:', err);
           sendResponse({ success: false, error: err.message });
         });
-      return true;
-    }
-
-    if (message.action === 'fetchImageAsset') {
-      fetchImageAsBase64(message.url)
-        .then((asset) => sendResponse({ success: true, data: asset }))
-        .catch((err) => sendResponse({ success: false, error: err.message }));
       return true;
     }
 

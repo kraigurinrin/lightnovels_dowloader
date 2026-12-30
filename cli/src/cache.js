@@ -29,7 +29,15 @@ export function getChapterCacheKey(chapter) {
  * @returns {string}
  */
 export function getNovelCacheDir(novelId, cacheRoot = DEFAULT_CACHE_DIR) {
-  return path.join(cacheRoot, novelId);
+  const root = path.resolve(cacheRoot);
+  const dir = path.resolve(root, String(novelId || ''));
+  // Must be a direct child of the cache root: clearCache deletes this path recursively
+  if (path.dirname(dir) !== root || dir === root) {
+    const err = new Error('Invalid novel cache ID.');
+    err.statusCode = 400;
+    throw err;
+  }
+  return dir;
 }
 
 /**
@@ -78,7 +86,7 @@ export function saveNovelCache(novelId, cacheData, cacheRoot = DEFAULT_CACHE_DIR
     updatedAt: new Date().toISOString()
   };
 
-  fs.writeFileSync(tempFile, JSON.stringify(payload, null, 2), 'utf-8');
+  fs.writeFileSync(tempFile, JSON.stringify(payload), 'utf-8');
   fs.renameSync(tempFile, cacheFile);
 }
 
@@ -105,6 +113,8 @@ export function getCachedChapter(cache, chapter) {
 export function setCachedChapter(cache, chapter, data) {
   if (!cache.chapters) cache.chapters = {};
   const key = getChapterCacheKey(chapter);
+  // A failed re-download must not replace a good copy
+  if (data.failed && cache.chapters[key] && !cache.chapters[key].failed) return;
   cache.chapters[key] = {
     id: chapter.id || null,
     url: chapter.url,
@@ -171,6 +181,9 @@ export function saveCachedImage(novelId, imageUrl, buffer, ext = 'jpg', cacheRoo
   return fullPath;
 }
 
+// Summaries keyed by cache file; reused until the file changes, since each can be many MB
+const summaryCache = new Map();
+
 /**
  * Lists all cached novels with summary counts.
  * @param {string} [cacheRoot=DEFAULT_CACHE_DIR]
@@ -184,22 +197,30 @@ export function listCachedNovels(cacheRoot = DEFAULT_CACHE_DIR) {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const cacheFile = path.join(cacheRoot, entry.name, 'novel.json');
-    if (!fs.existsSync(cacheFile)) continue;
     try {
+      const stat = fs.statSync(cacheFile);
+      const stamp = `${stat.mtimeMs}:${stat.size}`;
+      const known = summaryCache.get(cacheFile);
+      if (known?.stamp === stamp) {
+        results.push(known.summary);
+        continue;
+      }
       const data = JSON.parse(fs.readFileSync(cacheFile, 'utf-8'));
       const chapters = Object.values(data.chapters || {});
       const cachedCount = chapters.filter(c => !c.failed).length;
       const failedCount = chapters.filter(c => c.failed).length;
-      results.push({
+      const summary = {
         novelId: entry.name,
         title: data.metadata?.title || entry.name,
         url: data.metadata?.sourceUrl || '',
         cachedCount,
         failedCount,
         updatedAt: data.updatedAt || ''
-      });
+      };
+      summaryCache.set(cacheFile, { stamp, summary });
+      results.push(summary);
     } catch {
-      // Skip corrupted cache entry
+      // Skip missing or corrupted cache entry
     }
   }
 

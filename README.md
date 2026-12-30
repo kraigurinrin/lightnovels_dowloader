@@ -13,7 +13,12 @@ Supported export formats: **EPUB**, **HTML** (self-contained offline reader with
 
 ## 1. Web UI (Drop Link → Auto-Download)
 
-- **Live GitHub Pages UI:** https://kraigurinrin.github.io/lightnovels_dowloader/ *(also includes 1-click download for the packaged Edge/Chrome extension `.zip`; connects automatically to your local backend or a cloud backend deployed via `render.yaml`)*
+- **Online, no server:** https://kraigurinrin.github.io/lightnovels_dowloader/
+  1. Click **Download extension** on that page and unzip the file.
+  2. Open `edge://extensions` or `chrome://extensions`, turn on **Developer mode**, select **Load unpacked** and choose the unzipped folder.
+  3. Reload the page. It shows **Using extension** and is ready to use.
+
+  The extension is required because DocLN does not let other websites read its pages. Keep the tab open while downloading. If a local or hosted server (see `render.yaml`) is running, the page uses that instead.
 - **Local Launcher (Windows):** Double-click **`start-ui.bat`**
 - **Terminal:**
   ```bash
@@ -27,6 +32,8 @@ Your browser will open **`http://127.0.0.1:3456`**:
 2. With **Start automatically** enabled (default), downloading starts immediately with live chapter & image progress.
 3. When finished, files are saved in `cli/downloads/` and automatically downloaded in your browser (plus 1-click **Read HTML** / **Open Folder** buttons).
 4. Click the top-right **Cookies** pill to import Cloudflare cookies (paste JSON/header/table or drop a `cookies.json` file) or manage cached novels.
+
+> **Forks and other hosts:** the backend only accepts requests from localhost, its own address, and this project's GitHub Pages site. To use a UI hosted elsewhere, set `CORS_ORIGIN` to its origin, e.g. `CORS_ORIGIN=https://you.github.io`.
 
 ---
 

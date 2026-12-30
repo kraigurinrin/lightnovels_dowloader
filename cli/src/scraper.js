@@ -29,6 +29,7 @@ import { exportToMarkdown } from './exporters/markdown.js';
 
 export const DEFAULT_OUTPUT_DIR = path.join(CLI_ROOT, 'downloads');
 const DEFAULT_CONCURRENCY = 5;
+const CACHE_SAVE_INTERVAL_MS = 3000;
 
 /**
  * Default HTTP headers mimicking a modern Edge browser.
@@ -136,7 +137,7 @@ export async function fetchUrlWithRetries(targetUrl, opts = {}) {
     try {
       const response = await httpClient.get(targetUrl, {
         headers,
-        timeout: 30000,
+        timeout: 15000,
         maxRedirects: 5,
         responseType: 'text',
         decompress: true,
@@ -223,7 +224,9 @@ export async function fetchPage(url, opts = {}) {
     checkAborted(signal);
     const candidate = candidates[i];
     try {
-      const html = await fetchUrlWithRetries(candidate, { retries, httpClient, sleepFn, signal, silent });
+      // With another mirror to try, move on at once instead of retrying a dead one
+      const attempts = i < candidates.length - 1 ? 1 : retries;
+      const html = await fetchUrlWithRetries(candidate, { retries: attempts, httpClient, sleepFn, signal, silent });
       let host = '';
       try {
         host = new URL(candidate).hostname;
@@ -348,7 +351,7 @@ async function downloadImageAsset(imageUrl, novelId, refererUrl, opts = {}) {
  * Downloads cover images and chapter illustrations concurrently into the local cache.
  */
 async function downloadNovelImages(novelData, chapters, novelId, opts = {}) {
-  const { concurrency = 5, useCache = true, signal = null, silent = false, onProgress = null } = opts;
+  const { concurrency = 5, useCache = true, signal = null, silent = false, onProgress = null, volumeCovers = false } = opts;
   const assetMap = new Map();
 
   const queue = [];
@@ -361,8 +364,11 @@ async function downloadNovelImages(novelData, chapters, novelId, opts = {}) {
   };
 
   enqueue(novelData.coverUrl, novelData.sourceUrl);
-  for (const vol of novelData.volumes || []) {
-    enqueue(vol.coverUrl, novelData.sourceUrl);
+  if (volumeCovers) {
+    // Only split exports use volume covers, and only for the selected volumes
+    for (const volIdx of new Set(chapters.map(c => c.volumeIndex))) {
+      enqueue(novelData.volumes?.[volIdx]?.coverUrl, novelData.sourceUrl);
+    }
   }
   for (const chap of chapters) {
     for (const img of chap.images || []) {
@@ -465,6 +471,7 @@ async function downloadChaptersBatch(chapters, opts) {
   let cachedCount = 0;
   let failedCount = 0;
   let dirtySinceSave = 0;
+  let lastSaveAt = Date.now();
   let preferredMirror = mirror;
 
   async function worker() {
@@ -542,8 +549,10 @@ async function downloadChaptersBatch(chapters, opts) {
         dirtySinceSave++;
       }
 
-      if (dirtySinceSave >= 5) {
+      // Each save rewrites the whole novel, so limit by time rather than by chapter count
+      if (Date.now() - lastSaveAt >= CACHE_SAVE_INTERVAL_MS) {
         dirtySinceSave = 0;
+        lastSaveAt = Date.now();
         saveNovelCache(novelId, cache);
       }
 
@@ -712,9 +721,9 @@ export async function downloadNovel(rawUrl, options = {}) {
   });
 
   // Load or initialize cache
-  const cache = useCache
-    ? loadNovelCache(novelId)
-    : { novelId, metadata: null, chapters: {} };
+  // Loaded even when useCache is off (it is then only written to), so that saving
+  // this run does not discard chapters cached by earlier runs
+  const cache = loadNovelCache(novelId);
   cache.metadata = {
     title: novelData.title,
     author: novelData.author,
@@ -880,6 +889,7 @@ export async function downloadNovel(rawUrl, options = {}) {
     ? await downloadNovelImages(novelData, downloadedChapters, novelId, {
         concurrency: Math.min(concurrency, 6),
         useCache,
+        volumeCovers: splitByVolume,
         signal,
         silent,
         onProgress

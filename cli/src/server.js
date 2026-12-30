@@ -3,6 +3,7 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { pipeline } from 'stream';
 import { execFile } from 'child_process';
 import { fileURLToPath } from 'url';
 import axios from 'axios';
@@ -19,15 +20,77 @@ import {
   getCookieHeader
 } from './session.js';
 import { listCachedNovels, clearCache } from './cache.js';
-import { CLI_ROOT, normalizeNovelUrl } from './utils.js';
+import { CLI_ROOT, KNOWN_MIRRORS, isDoclnMirrorHost, normalizeNovelUrl } from './utils.js';
+import { assertPublicHostname, publicOnlyRequestOptions } from './net-guard.js';
 
 const PUBLIC_DIR = path.join(CLI_ROOT, 'public');
 const DEFAULT_PORT = Number(process.env.PORT) || 3456;
 const DEFAULT_HOST = process.env.HOST || '127.0.0.1';
+const APP_ID = 'docln-downloader';
+const PAGES_ORIGIN = 'https://kraigurinrin.github.io';
+const MAX_COVER_BYTES = 15 * 1024 * 1024;
+const VALID_FORMATS = new Set(['epub', 'html', 'txt', 'md', 'markdown']);
+const VALID_MIRRORS = new Set(['auto', 'original', ...KNOWN_MIRRORS]);
+
+function httpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function requireDoclnUrl(rawUrl) {
+  let normalized;
+  try {
+    normalized = normalizeNovelUrl(rawUrl);
+  } catch (err) {
+    throw httpError(400, err.message);
+  }
+  if (!isDoclnMirrorHost(new URL(normalized.url).hostname)) {
+    throw httpError(400, `Not a DocLN link: ${normalized.url}. Supported sites: ${KNOWN_MIRRORS.join(', ')}.`);
+  }
+  return normalized;
+}
+
+function requireMirror(mirror) {
+  const value = mirror || 'auto';
+  if (!VALID_MIRRORS.has(value)) throw httpError(400, `Unknown mirror: ${value}`);
+  return value;
+}
+
+function requireFormats(options) {
+  const raw = Array.isArray(options.formats) && options.formats.length > 0
+    ? options.formats
+    : String(options.format || 'epub').split(',');
+  const formats = [...new Set(raw.map(f => String(f).trim().toLowerCase()).filter(Boolean))];
+  const unknown = formats.filter(f => !VALID_FORMATS.has(f));
+  if (formats.length === 0 || unknown.length > 0) {
+    throw httpError(400, `Unknown format: ${unknown.join(', ') || '(none)'}`);
+  }
+  return formats.join(',');
+}
+
+/** Requests from other websites may not change anything (browsers always send Origin on these). */
+function isTrustedWriteOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin || isAllowedCorsOrigin(origin)) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+function sendFile(res, filePath) {
+  pipeline(fs.createReadStream(filePath), res, (err) => {
+    if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+      console.warn(`[Server] Could not send ${path.basename(filePath)}: ${err.message}`);
+    }
+  });
+}
 
 /**
  * Checks whether a browser Origin header is permitted for CORS requests
- * (localhost, GitHub Pages, or explicitly configured CORS_ORIGIN).
+ * (localhost, this project's GitHub Pages site, or explicitly configured CORS_ORIGIN).
  */
 export function isAllowedCorsOrigin(origin) {
   if (!origin) return false;
@@ -42,7 +105,7 @@ export function isAllowedCorsOrigin(origin) {
     if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
       return true;
     }
-    if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.github.io')) {
+    if (parsed.origin === PAGES_ORIGIN) {
       return true;
     }
   } catch {
@@ -158,8 +221,9 @@ function readJsonBody(req, maxBytes = 1024 * 1024) {
     req.on('data', (chunk) => {
       total += chunk.length;
       if (total > maxBytes) {
-        req.destroy();
-        reject(new Error('Request body too large.'));
+        // Drop the rest but keep the socket open so the client gets the error
+        chunks.length = 0;
+        reject(httpError(413, 'Request body too large.'));
         return;
       }
       chunks.push(chunk);
@@ -171,9 +235,13 @@ function readJsonBody(req, maxBytes = 1024 * 1024) {
         return;
       }
       try {
-        resolve(JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Expected an object.');
+        }
+        resolve(parsed);
       } catch {
-        reject(new Error('Invalid JSON payload.'));
+        reject(httpError(400, 'Invalid JSON payload.'));
       }
     });
     req.on('error', reject);
@@ -309,15 +377,15 @@ export function createUiServer(opts = {}) {
 
   function enqueueUrls(rawUrls, rawOptions = {}) {
     const list = Array.isArray(rawUrls) ? rawUrls : [rawUrls];
-    const formats = Array.isArray(rawOptions.formats) && rawOptions.formats.length > 0
-      ? rawOptions.formats.join(',')
-      : String(rawOptions.format || 'epub');
+    // Validate everything first so a bad link does not leave a half-queued batch
+    const formats = requireFormats(rawOptions);
+    const mirror = requireMirror(rawOptions.mirror);
+    const targets = list.map(requireDoclnUrl);
 
     const concurrency = Math.max(1, Math.min(15, parseInt(rawOptions.concurrency, 10) || 5));
 
     const created = [];
-    for (const raw of list) {
-      const { url, normalizedFromChapter } = normalizeNovelUrl(raw);
+    for (const { url, normalizedFromChapter } of targets) {
       const job = {
         id: crypto.randomUUID(),
         url,
@@ -345,7 +413,7 @@ export function createUiServer(opts = {}) {
           volumes: rawOptions.volumes || null,
           splitByVolume: Boolean(rawOptions.splitByVolume),
           concurrency,
-          mirror: rawOptions.mirror || 'auto',
+          mirror,
           images: rawOptions.images !== false,
           useCache: rawOptions.useCache !== false
         },
@@ -446,6 +514,9 @@ export function createUiServer(opts = {}) {
           nextJob.phase = 'completed';
           nextJob.successCount = result.successCount;
           nextJob.failedCount = result.failCount;
+          // A retry pass reports its own smaller total, so restore the full one
+          nextJob.total = result.successCount + result.failCount;
+          nextJob.current = nextJob.total;
           nextJob.outputFiles = formatOutputFilesForApi(result.outputFiles);
           nextJob.outputFolderRel = path.relative(outputDir, result.downloadDir).split(path.sep).join('/');
           nextJob.message =
@@ -493,9 +564,17 @@ export function createUiServer(opts = {}) {
   heartbeat.unref?.();
 
   const server = http.createServer(async (req, res) => {
-    const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    let reqUrl;
+    try {
+      reqUrl = new URL(`http://localhost${req.url}`);
+      decodeURIComponent(reqUrl.pathname);
+    } catch {
+      sendJson(res, 400, { error: 'Malformed request URL.' });
+      return;
+    }
     const pathname = reqUrl.pathname;
     const method = req.method || 'GET';
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     const corsHeaders = buildCorsHeaders(req);
 
     // Apply CORS headers automatically for allowed origins (e.g. GitHub Pages -> local/cloud backend)
@@ -511,7 +590,23 @@ export function createUiServer(opts = {}) {
       return;
     }
 
+    if (method !== 'GET' && method !== 'HEAD' && !isTrustedWriteOrigin(req)) {
+      sendJson(res, 403, { error: 'Requests from this website are not allowed.' });
+      return;
+    }
+
     try {
+      // --- Health Check ---
+      if (method === 'GET' && pathname === '/api/health') {
+        sendJson(res, 200, {
+          app: APP_ID,
+          ok: true,
+          uptimeSeconds: Math.round(process.uptime()),
+          activeJobs: jobs.filter(j => j.status === 'running' || j.status === 'queued').length
+        });
+        return;
+      }
+
       // --- SSE Stream ---
       if (method === 'GET' && pathname === '/api/events') {
         res.writeHead(200, {
@@ -541,7 +636,15 @@ export function createUiServer(opts = {}) {
           sendJson(res, 400, { error: 'URL is required.' });
           return;
         }
-        const info = await inspector(body.url, { mirror: body.mirror || 'auto', silent: true });
+        const { url } = requireDoclnUrl(body.url);
+        const mirror = requireMirror(body.mirror);
+        let info;
+        try {
+          // Pass the original link so the response can say it was a chapter link
+          info = await inspector(body.url, { mirror, silent: true });
+        } catch (err) {
+          throw httpError(502, err.message || `Could not load ${url}`);
+        }
         sendJson(res, 200, {
           novelId: info.novelId,
           finalUrl: info.finalUrl,
@@ -721,7 +824,7 @@ export function createUiServer(opts = {}) {
         }
 
         res.writeHead(200, headers);
-        fs.createReadStream(resolved).pipe(res);
+        sendFile(res, resolved);
         return;
       }
 
@@ -766,12 +869,21 @@ export function createUiServer(opts = {}) {
         const cookieHeader = getCookieHeader(imgUrl);
         if (cookieHeader) headers.Cookie = cookieHeader;
 
-        const imgRes = await axios.get(imgUrl, {
-          headers,
-          timeout: 15000,
-          responseType: 'arraybuffer',
-          maxRedirects: 5
-        });
+        let imgRes;
+        try {
+          assertPublicHostname(parsedImg.hostname);
+          imgRes = await axios.get(imgUrl, {
+            ...publicOnlyRequestOptions,
+            headers,
+            timeout: 15000,
+            responseType: 'arraybuffer',
+            maxContentLength: MAX_COVER_BYTES,
+            maxRedirects: 5
+          });
+        } catch (err) {
+          const isPrivate = [err.code, err.cause?.code].includes('PRIVATE_ADDRESS');
+          throw httpError(isPrivate ? 403 : 502, `Could not load image: ${err.message}`);
+        }
         const ct = String(imgRes.headers?.['content-type'] || 'image/jpeg').split(';')[0].trim();
         if (!ct.startsWith('image/')) {
           res.writeHead(502);
@@ -780,7 +892,9 @@ export function createUiServer(opts = {}) {
         }
         res.writeHead(200, {
           'Content-Type': ct,
-          'Cache-Control': 'public, max-age=3600'
+          'Cache-Control': 'public, max-age=3600',
+          // Covers may be SVG; never let one run scripts on this origin
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox"
         });
         res.end(Buffer.from(imgRes.data));
         return;
@@ -800,14 +914,14 @@ export function createUiServer(opts = {}) {
           'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
           'Cache-Control': 'no-cache'
         });
-        fs.createReadStream(resolved).pipe(res);
+        sendFile(res, resolved);
         return;
       }
 
       sendJson(res, 404, { error: 'Route not found.' });
     } catch (err) {
       if (!res.headersSent) {
-        sendJson(res, 500, { error: err.message || 'Internal server error.' });
+        sendJson(res, err.statusCode || 500, { error: err.message || 'Internal server error.' });
       }
     }
   });
@@ -832,7 +946,13 @@ export function createUiServer(opts = {}) {
     context: {
       jobs,
       outputDir,
-      enqueueUrls
+      enqueueUrls,
+      abortAll: () => {
+        for (const job of jobs) {
+          if (job.status === 'queued') job.status = 'cancelled';
+        }
+        for (const ctrl of controllers.values()) ctrl.abort();
+      }
     }
   };
 }
@@ -861,10 +981,34 @@ const isMainModule =
   process.argv[1] &&
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
+/** Checks whether the program already using our port is another copy of this app. */
+async function isAlreadyRunning(url) {
+  try {
+    const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(2000) });
+    return (await res.json()).app === APP_ID;
+  } catch {
+    return false;
+  }
+}
+
 if (isMainModule) {
   const noOpen = process.argv.includes('--no-open') || process.env.NO_OPEN === '1';
   startUiServer()
-    .then(({ url }) => {
+    .then(({ server, context, url }) => {
+      // Stop cleanly on Ctrl+C or host shutdown; aborted jobs save their progress to cache
+      let stopping = false;
+      const shutdown = () => {
+        if (stopping) process.exit(1);
+        stopping = true;
+        console.log('Stopping, saving progress...');
+        context.abortAll();
+        server.close(() => process.exit(0));
+        setTimeout(() => server.closeAllConnections?.(), 500);
+        setTimeout(() => process.exit(0), 3000).unref();
+      };
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
+
       console.log('');
       console.log('  +------------------------------------------------+');
       console.log('  |      DOCLN DOWNLOADER — WEB UI RUNNING         |');
@@ -877,7 +1021,18 @@ if (isMainModule) {
         openUrlInBrowser(url);
       }
     })
-    .catch((err) => {
+    .catch(async (err) => {
+      if (err.code === 'EADDRINUSE') {
+        const url = `http://127.0.0.1:${DEFAULT_PORT}`;
+        if (await isAlreadyRunning(url)) {
+          console.log(`DocLN Downloader is already running at ${url}`);
+          if (!noOpen) openUrlInBrowser(url);
+          return;
+        }
+        console.error(`[Server Error] Port ${DEFAULT_PORT} is in use. Close the other window, or set PORT to another number.`);
+        process.exitCode = 1;
+        return;
+      }
       console.error('[Server Error]', err.message);
       process.exit(1);
     });

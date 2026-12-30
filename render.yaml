@@ -5,6 +5,7 @@ services:
     rootDir: cli
     buildCommand: npm ci
     startCommand: node src/server.js --no-open
+    healthCheckPath: /api/health
     envVars:
       - key: HOST
         value: 0.0.0.0

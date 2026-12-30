@@ -993,3 +993,8 @@ input[type='checkbox']:not(.switch):checked {
   from { transform: translateX(-100%); }
   to { transform: translateX(250%); }
 }
+
+/* Serverless mode (browser extension): hide what only the server can do */
+.no-server .server-only { display: none; }
+
+.steps { margin: 8px 0 0 20px; }

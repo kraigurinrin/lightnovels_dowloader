@@ -44,11 +44,11 @@
       <h1>DocLN Downloader</h1>
     </div>
     <div class="topbar-actions">
-      <button id="openFolderBtn" class="btn btn-subtle" type="button" title="Open downloads folder">
+      <button id="openFolderBtn" class="btn btn-subtle server-only" type="button" title="Open downloads folder">
         <svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>
         <span>Open folder</span>
       </button>
-      <button id="cookieStatusBtn" class="btn btn-subtle" type="button" title="Manage cookies and cache">
+      <button id="cookieStatusBtn" class="btn btn-subtle server-only" type="button" title="Manage cookies and cache">
         <span class="dot" id="sessionDot"></span>
         <span id="sessionLabel">Checking session...</span>
       </button>
@@ -60,20 +60,24 @@
     <section id="backendBanner" class="backend-banner hidden">
       <div class="backend-banner-top">
         <div class="backend-banner-text">
-          <strong id="backendBannerTitle">Connect to the downloader backend</strong>
-          <p id="backendBannerDesc">
-            Start the local server (<code>start-ui.bat</code> or <code>npm run ui</code>), or enter the URL of a deployed backend.
-          </p>
+          <strong id="backendBannerTitle">Server not connected</strong>
+          <p id="backendBannerDesc">Run <code>start-ui.bat</code> or <code>npm run ui</code> to start it again.</p>
+          <ol id="extensionSteps" class="steps hidden">
+            <li>Download the extension and unzip it.</li>
+            <li>Open <code>edge://extensions</code> or <code>chrome://extensions</code> and turn on Developer mode.</li>
+            <li>Select <strong>Load unpacked</strong> and choose the unzipped folder.</li>
+            <li>Reload this page.</li>
+          </ol>
         </div>
         <div class="backend-banner-links">
-          <a id="extZipLink" class="btn" href="./docln-downloader-extension.zip" download>Download extension</a>
+          <a id="extZipLink" class="btn btn-primary" href="./docln-downloader-extension.zip" download>Download extension</a>
           <a class="btn" href="https://github.com/kraigurinrin/lightnovels_dowloader" target="_blank" rel="noopener">GitHub</a>
         </div>
       </div>
       <div class="backend-url-row">
-        <label for="backendUrlInput">Backend URL</label>
+        <label for="backendUrlInput">Or use a server</label>
         <input id="backendUrlInput" class="textbox" type="url" spellcheck="false" placeholder="http://127.0.0.1:3456">
-        <button id="connectBackendBtn" class="btn btn-primary" type="button">Connect</button>
+        <button id="connectBackendBtn" class="btn" type="button">Connect</button>
       </div>
     </section>
 
@@ -167,7 +171,7 @@
           <input type="checkbox" role="switch" class="switch" id="imagesToggle" checked>
         </label>
 
-        <label class="setting">
+        <label class="setting server-only">
           <svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>
           <span class="setting-text">
             <span>Use cached chapters</span>
@@ -185,7 +189,7 @@
           <input type="checkbox" role="switch" class="switch" id="splitVolumesToggle">
         </label>
 
-        <label class="setting">
+        <label class="setting server-only">
           <svg class="icon" aria-hidden="true"><use href="#i-save"/></svg>
           <span class="setting-text">
             <span>Save through the browser</span>
@@ -208,7 +212,7 @@
     </section>
 
     <!-- Saved files on disk -->
-    <section>
+    <section class="server-only">
       <div class="section-head">
         <h3>Saved files <span id="libraryCountBadge" class="count">0</span></h3>
         <button id="refreshLibraryBtn" class="btn btn-subtle" type="button">
@@ -269,6 +273,7 @@
     </div>
   </div>
 
+  <script src="./extension-backend.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

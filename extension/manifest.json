@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DocLN Downloader",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Download Light Novels offline from docln.net (Hako) as EPUB, HTML, TXT, or Markdown.",
   "permissions": [
     "activeTab",
@@ -15,7 +15,8 @@
     "https://ln.hako.vn/*",
     "https://*.ln.hako.vn/*",
     "https://docln.sbs/*",
-    "https://*.docln.sbs/*"
+    "https://*.docln.sbs/*",
+    "https://*.hako.vip/*"
   ],
   "content_scripts": [
     {
@@ -24,8 +25,21 @@
         "https://ln.hako.vn/truyen/*",
         "https://docln.sbs/truyen/*"
       ],
-      "js": ["content/content.js"],
-      "css": ["content/content.css"],
+      "js": [
+        "content/content.js"
+      ],
+      "css": [
+        "content/content.css"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://kraigurinrin.github.io/lightnovels_dowloader/*"
+      ],
+      "js": [
+        "content/content.js"
+      ],
       "run_at": "document_idle"
     }
   ],
