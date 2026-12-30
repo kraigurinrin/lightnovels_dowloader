@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: docln-downloader-backend
+    runtime: node
+    rootDir: cli
+    buildCommand: npm ci
+    startCommand: node src/server.js --no-open
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: NO_OPEN
+        value: "1"

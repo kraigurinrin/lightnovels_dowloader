@@ -13,9 +13,9 @@ Supported export formats: **EPUB**, **HTML** (self-contained offline reader with
 
 ## 1. Web UI (Drop Link → Auto-Download)
 
-Start the local dashboard with either:
-- Double-click **`start-ui.bat`** (Windows), or
-- Run in terminal:
+- **Live GitHub Pages UI:** https://kraigurinrin.github.io/lightnovels_dowloader/ *(also includes 1-click download for the packaged Edge/Chrome extension `.zip`; connects automatically to your local backend or a cloud backend deployed via `render.yaml`)*
+- **Local Launcher (Windows):** Double-click **`start-ui.bat`**
+- **Terminal:**
   ```bash
   cd cli
   npm run ui

@@ -1,7 +1,41 @@
 (() => {
   const PREFS_KEY = 'docln_webui_prefs_v1';
+  const BACKEND_KEY = 'docln_webui_backend_url';
+  const isStaticHost =
+    window.location.hostname.endsWith('.github.io') ||
+    window.location.protocol === 'file:';
+
+  function getSavedBackendUrl() {
+    if (!isStaticHost) return '';
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const fromQuery = params.get('backend');
+      if (fromQuery) {
+        const clean = fromQuery.replace(/\/+$/, '');
+        localStorage.setItem(BACKEND_KEY, clean);
+        return clean;
+      }
+      return (localStorage.getItem(BACKEND_KEY) || 'http://127.0.0.1:3456').replace(/\/+$/, '');
+    } catch {
+      return 'http://127.0.0.1:3456';
+    }
+  }
+
+  let apiBase = getSavedBackendUrl();
+  let eventSource = null;
+
+  function apiUrl(path) {
+    if (!path) return '';
+    if (path.startsWith('http://') || path.startsWith('https://')) return path;
+    return `${apiBase}${path}`;
+  }
 
   // DOM references
+  const backendBanner = document.getElementById('backendBanner');
+  const backendBannerTitle = document.getElementById('backendBannerTitle');
+  const backendBannerDesc = document.getElementById('backendBannerDesc');
+  const backendUrlInput = document.getElementById('backendUrlInput');
+  const connectBackendBtn = document.getElementById('connectBackendBtn');
   const globalDropOverlay = document.getElementById('globalDropOverlay');
   const dropZone = document.getElementById('dropZone');
   const urlInput = document.getElementById('urlInput');
@@ -90,7 +124,7 @@
   }
 
   async function apiJson(url, options = {}) {
-    const res = await fetch(url, {
+    const res = await fetch(apiUrl(url), {
       headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
       ...options
     });
@@ -103,7 +137,7 @@
 
   function triggerBrowserDownload(downloadUrl, filename) {
     const a = document.createElement('a');
-    a.href = downloadUrl;
+    a.href = apiUrl(downloadUrl);
     a.download = filename || '';
     document.body.appendChild(a);
     a.click();
@@ -252,7 +286,7 @@
 
   function renderPreview(info) {
     const coverHtml = info.coverUrl
-      ? `<img class="preview-cover" src="/api/image-proxy?url=${encodeURIComponent(info.coverUrl)}" alt="Cover" onerror="this.style.display='none'">`
+      ? `<img class="preview-cover" src="${escapeHtml(apiUrl('/api/image-proxy?url=' + encodeURIComponent(info.coverUrl)))}" alt="Cover" onerror="this.style.display='none'">`
       : '';
 
     const volChecks = (info.volumes || [])
@@ -463,7 +497,7 @@
                 : 0;
 
         const coverHtml = job.novel?.coverUrl
-          ? `<img class="job-cover" src="/api/image-proxy?url=${encodeURIComponent(job.novel.coverUrl)}" alt="Cover" onerror="this.outerHTML='<div class=job-cover>LN</div>'">`
+          ? `<img class="job-cover" src="${escapeHtml(apiUrl('/api/image-proxy?url=' + encodeURIComponent(job.novel.coverUrl)))}" alt="Cover" onerror="this.outerHTML='<div class=job-cover>LN</div>'">`
           : `<div class="job-cover">LN</div>`;
 
         let progressLabel = job.message || '';
@@ -483,9 +517,9 @@
             const volSuffix = f.volume ? ` (${f.volume})` : '';
             const label = `Download ${f.format.toUpperCase()}${volSuffix}`;
             const viewBtn = f.viewUrl
-              ? `<a class="btn btn-sm btn-ghost" href="${escapeHtml(f.viewUrl)}" target="_blank" rel="noopener">Read HTML</a>`
+              ? `<a class="btn btn-sm btn-ghost" href="${escapeHtml(apiUrl(f.viewUrl))}" target="_blank" rel="noopener">Read HTML</a>`
               : '';
-            return `<a class="btn btn-sm btn-success" href="${escapeHtml(f.downloadUrl)}" download="${escapeHtml(f.name)}">${escapeHtml(label)}</a>${viewBtn}`;
+            return `<a class="btn btn-sm btn-success" href="${escapeHtml(apiUrl(f.downloadUrl))}" download="${escapeHtml(f.name)}">${escapeHtml(label)}</a>${viewBtn}`;
           })
           .join('');
 
@@ -570,8 +604,8 @@
             ${file.folder ? `<span>${escapeHtml(file.folder)}</span>` : ''}
           </div>
           <div class="lib-actions">
-            <a class="btn btn-sm btn-success" href="${escapeHtml(file.downloadUrl)}" download="${escapeHtml(file.name)}">Download</a>
-            ${file.viewUrl ? `<a class="btn btn-sm btn-ghost" href="${escapeHtml(file.viewUrl)}" target="_blank" rel="noopener">Read</a>` : ''}
+            <a class="btn btn-sm btn-success" href="${escapeHtml(apiUrl(file.downloadUrl))}" download="${escapeHtml(file.name)}">Download</a>
+            ${file.viewUrl ? `<a class="btn btn-sm btn-ghost" href="${escapeHtml(apiUrl(file.viewUrl))}" target="_blank" rel="noopener">Read</a>` : ''}
             <button class="btn btn-sm btn-ghost" data-open-folder="${escapeHtml(file.folder || '')}" type="button">Folder</button>
           </div>
         </div>`
@@ -784,15 +818,49 @@
     }
   }
 
+  function updateBackendBanner(connected) {
+    if (!backendBanner) return;
+    if (!isStaticHost && connected) {
+      backendBanner.classList.add('hidden');
+      return;
+    }
+
+    backendBanner.classList.remove('hidden');
+    backendBanner.classList.toggle('connected', connected);
+    if (backendUrlInput && !backendUrlInput.value) {
+      backendUrlInput.value = apiBase || 'http://127.0.0.1:3456';
+    }
+
+    if (connected) {
+      backendBannerTitle.textContent = `Connected to backend (${apiBase || window.location.origin})`;
+      backendBannerDesc.textContent =
+        'Ready! Drop or paste any DocLN novel link below to auto-download.';
+    } else {
+      backendBannerTitle.textContent = 'Backend Not Connected Yet';
+      backendBannerDesc.innerHTML =
+        'GitHub Pages hosts the static Web UI. Start your local backend (<code>start-ui.bat</code> or <code>npm run ui</code>) or enter a deployed Node server URL below — or install the bundled Edge/Chrome Extension.';
+    }
+  }
+
   function connectSSE() {
-    const es = new EventSource('/api/events');
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+
+    const target = apiUrl('/api/events');
+    sseStatus.textContent = 'Connecting...';
+    const es = new EventSource(target);
+    eventSource = es;
 
     es.onopen = () => {
-      sseStatus.textContent = 'Live connected';
+      sseStatus.textContent = isStaticHost ? `Connected (${apiBase})` : 'Live connected';
+      updateBackendBanner(true);
     };
 
     es.onerror = () => {
-      sseStatus.textContent = 'Reconnecting...';
+      sseStatus.textContent = 'Backend offline — waiting...';
+      updateBackendBanner(false);
     };
 
     es.addEventListener('snapshot', (e) => {
@@ -832,6 +900,29 @@
       downloads = JSON.parse(e.data) || [];
       renderLibrary();
     });
+  }
+
+  if (connectBackendBtn && backendUrlInput) {
+    backendUrlInput.value = apiBase || 'http://127.0.0.1:3456';
+    connectBackendBtn.addEventListener('click', () => {
+      const val = backendUrlInput.value.trim().replace(/\/+$/, '');
+      if (!val) {
+        showToast('Enter a valid backend URL (e.g. http://127.0.0.1:3456).', 'error');
+        return;
+      }
+      apiBase = val;
+      try {
+        localStorage.setItem(BACKEND_KEY, apiBase);
+      } catch {
+        // ignore
+      }
+      connectSSE();
+      showToast(`Connecting to ${apiBase}...`, 'info');
+    });
+  }
+
+  if (isStaticHost) {
+    updateBackendBanner(false);
   }
 
   loadPrefs();

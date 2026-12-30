@@ -23,7 +23,48 @@ import { CLI_ROOT, normalizeNovelUrl } from './utils.js';
 
 const PUBLIC_DIR = path.join(CLI_ROOT, 'public');
 const DEFAULT_PORT = Number(process.env.PORT) || 3456;
-const DEFAULT_HOST = '127.0.0.1';
+const DEFAULT_HOST = process.env.HOST || '127.0.0.1';
+
+/**
+ * Checks whether a browser Origin header is permitted for CORS requests
+ * (localhost, GitHub Pages, or explicitly configured CORS_ORIGIN).
+ */
+export function isAllowedCorsOrigin(origin) {
+  if (!origin) return false;
+  const custom = (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (custom.includes('*') || custom.includes(origin)) return true;
+
+  try {
+    const parsed = new URL(origin);
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+      return true;
+    }
+    if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.github.io')) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function buildCorsHeaders(req) {
+  const origin = req.headers.origin;
+  if (!origin || !isAllowedCorsOrigin(origin)) return {};
+  const headers = {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    Vary: 'Origin'
+  };
+  if (req.headers['access-control-request-private-network'] === 'true') {
+    headers['Access-Control-Allow-Private-Network'] = 'true';
+  }
+  return headers;
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -138,11 +179,12 @@ function readJsonBody(req, maxBytes = 1024 * 1024) {
   });
 }
 
-function sendJson(res, statusCode, data) {
+function sendJson(res, statusCode, data, extraHeaders = {}) {
   const payload = JSON.stringify(data);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store'
+    'Cache-Control': 'no-store',
+    ...extraHeaders
   });
   res.end(payload);
 }
@@ -453,6 +495,20 @@ export function createUiServer(opts = {}) {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = reqUrl.pathname;
     const method = req.method || 'GET';
+    const corsHeaders = buildCorsHeaders(req);
+
+    // Apply CORS headers automatically for allowed origins (e.g. GitHub Pages -> local/cloud backend)
+    if (Object.keys(corsHeaders).length > 0) {
+      for (const [k, v] of Object.entries(corsHeaders)) {
+        res.setHeader(k, v);
+      }
+    }
+
+    if (method === 'OPTIONS') {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
 
     try {
       // --- SSE Stream ---
@@ -460,7 +516,8 @@ export function createUiServer(opts = {}) {
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',
-          Connection: 'keep-alive'
+          Connection: 'keep-alive',
+          ...corsHeaders
         });
         res.write(`event: snapshot\ndata: ${JSON.stringify(getFullSnapshot())}\n\n`);
         sseClients.add(res);

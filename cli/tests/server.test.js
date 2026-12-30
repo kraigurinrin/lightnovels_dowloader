@@ -72,6 +72,18 @@ describe('Web UI server API, queue, SSE & file serving', () => {
 
     const traversalRes = await fetch(`${running.url}/api/files?path=../../package.json`);
     assert.equal(traversalRes.status, 404);
+
+    // Verify GitHub Pages CORS + Private Network Access preflight support
+    const preflight = await fetch(`${running.url}/api/download`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://kraigurinrin.github.io',
+        'Access-Control-Request-Private-Network': 'true'
+      }
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://kraigurinrin.github.io');
+    assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true');
   });
 
   it('enqueues URL, normalizes chapter link, runs downloader with progress, and serves output file', async () => {

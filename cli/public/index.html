@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>DocLN Downloader — Auto Download UI</title>
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
   <!-- Full-window drag-and-drop overlay -->
@@ -40,6 +40,27 @@
   </header>
 
   <main class="page">
+    <!-- Hosted / GitHub Pages Backend Connection Banner (shown automatically when backend is offline or hosted on github.io) -->
+    <section id="backendBanner" class="backend-banner hidden">
+      <div class="backend-banner-top">
+        <div>
+          <strong id="backendBannerTitle">Connect to Downloader Backend</strong>
+          <p id="backendBannerDesc" class="muted">
+            GitHub Pages serves the static UI. Start the local server (<code>start-ui.bat</code> or <code>npm run ui</code>) or enter a deployed Node backend URL — or download the Edge/Chrome Extension below.
+          </p>
+        </div>
+        <div class="backend-banner-links">
+          <a id="extZipLink" class="btn btn-sm btn-success" href="./docln-downloader-extension.zip" download>Download Extension (.zip)</a>
+          <a class="btn btn-sm btn-ghost" href="https://github.com/kraigurinrin/lightnovels_dowloader" target="_blank" rel="noopener">GitHub Repo</a>
+        </div>
+      </div>
+      <div class="backend-url-row">
+        <span class="opt-label">Backend URL</span>
+        <input id="backendUrlInput" type="url" spellcheck="false" placeholder="http://127.0.0.1:3456" />
+        <button id="connectBackendBtn" class="btn btn-sm btn-primary" type="button">Connect</button>
+      </div>
+    </section>
+
     <!-- Hero Drop / Paste Zone -->
     <section class="hero-card" id="dropZone">
       <div class="hero-head">
@@ -190,6 +211,6 @@
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>
