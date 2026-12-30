@@ -92,8 +92,9 @@ const EXPORT_EXTENSIONS = new Set(['.epub', '.html', '.txt', '.md']);
  */
 export function safeResolveInside(rootDir, relPath) {
   const base = path.resolve(rootDir);
-  const cleaned = String(relPath || '').replace(/^[/\\]+/, '');
-  const resolved = path.resolve(base, cleaned);
+  // Normalize backslashes so Windows-style traversal (..\) is rejected consistently on POSIX too
+  const normalized = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const resolved = path.resolve(base, normalized);
   if (resolved === base || resolved.startsWith(base + path.sep)) {
     return resolved;
   }
