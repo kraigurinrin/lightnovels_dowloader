@@ -1,0 +1,839 @@
+(() => {
+  const PREFS_KEY = 'docln_webui_prefs_v1';
+
+  // DOM references
+  const globalDropOverlay = document.getElementById('globalDropOverlay');
+  const dropZone = document.getElementById('dropZone');
+  const urlInput = document.getElementById('urlInput');
+  const autoDownloadToggle = document.getElementById('autoDownloadToggle');
+  const downloadNowBtn = document.getElementById('downloadNowBtn');
+  const inspectBtn = document.getElementById('inspectBtn');
+  const formatChips = document.getElementById('formatChips');
+  const concurrencySelect = document.getElementById('concurrencySelect');
+  const mirrorSelect = document.getElementById('mirrorSelect');
+  const imagesToggle = document.getElementById('imagesToggle');
+  const cacheToggle = document.getElementById('cacheToggle');
+  const splitVolumesToggle = document.getElementById('splitVolumesToggle');
+  const autoSaveToggle = document.getElementById('autoSaveToggle');
+  const previewPanel = document.getElementById('previewPanel');
+
+  const jobsList = document.getElementById('jobsList');
+  const jobCountBadge = document.getElementById('jobCountBadge');
+  const sseStatus = document.getElementById('sseStatus');
+  const libraryList = document.getElementById('libraryList');
+  const libraryCountBadge = document.getElementById('libraryCountBadge');
+  const refreshLibraryBtn = document.getElementById('refreshLibraryBtn');
+  const toastStack = document.getElementById('toastStack');
+
+  const openFolderBtn = document.getElementById('openFolderBtn');
+  const cookieStatusBtn = document.getElementById('cookieStatusBtn');
+  const sessionDot = document.getElementById('sessionDot');
+  const sessionLabel = document.getElementById('sessionLabel');
+
+  const settingsModal = document.getElementById('settingsModal');
+  const closeSettingsBtn = document.getElementById('closeSettingsBtn');
+  const modalSessionSummary = document.getElementById('modalSessionSummary');
+  const cookieInput = document.getElementById('cookieInput');
+  const saveCookiesBtn = document.getElementById('saveCookiesBtn');
+  const clearCookiesBtn = document.getElementById('clearCookiesBtn');
+  const cacheCountBadge = document.getElementById('cacheCountBadge');
+  const cacheList = document.getElementById('cacheList');
+  const clearAllCacheBtn = document.getElementById('clearAllCacheBtn');
+
+  // Client state
+  let jobsMap = new Map();
+  let jobsOrder = [];
+  let cachedNovels = [];
+  let downloads = [];
+  let inspectedNovel = null;
+  const autoSavedJobIds = new Set();
+  let initialSnapshotLoaded = false;
+
+  // --- Utilities ---
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatBytes(bytes) {
+    if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function showToast(message, type = 'info') {
+    const el = document.createElement('div');
+    el.className = `toast toast-${type}`;
+    el.textContent = message;
+    toastStack.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transition = 'opacity 0.25s';
+      setTimeout(() => el.remove(), 260);
+    }, 3600);
+  }
+
+  function extractUrlsFromText(text) {
+    if (!text) return [];
+    const matches = String(text).match(/https?:\/\/[^\s"'<>]+/gi) || [];
+    const unique = [];
+    for (const raw of matches) {
+      const cleaned = raw.replace(/[),.;]+$/, '');
+      if (!unique.includes(cleaned)) unique.push(cleaned);
+    }
+    return unique;
+  }
+
+  async function apiJson(url, options = {}) {
+    const res = await fetch(url, {
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      ...options
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  function triggerBrowserDownload(downloadUrl, filename) {
+    const a = document.createElement('a');
+    a.href = downloadUrl;
+    a.download = filename || '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  // --- Preferences ---
+
+  function getSelectedFormats() {
+    const checked = Array.from(formatChips.querySelectorAll('input:checked')).map((i) => i.value);
+    return checked.length > 0 ? checked : ['epub'];
+  }
+
+  function getCurrentOptions(extra = {}) {
+    return {
+      formats: getSelectedFormats(),
+      concurrency: parseInt(concurrencySelect.value, 10) || 5,
+      mirror: mirrorSelect.value || 'auto',
+      images: imagesToggle.checked,
+      useCache: cacheToggle.checked,
+      splitByVolume: splitVolumesToggle.checked,
+      ...extra
+    };
+  }
+
+  function savePrefs() {
+    try {
+      localStorage.setItem(
+        PREFS_KEY,
+        JSON.stringify({
+          autoDownload: autoDownloadToggle.checked,
+          formats: getSelectedFormats(),
+          concurrency: concurrencySelect.value,
+          mirror: mirrorSelect.value,
+          images: imagesToggle.checked,
+          useCache: cacheToggle.checked,
+          splitByVolume: splitVolumesToggle.checked,
+          autoSave: autoSaveToggle.checked
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function loadPrefs() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
+      if (typeof saved.autoDownload === 'boolean') autoDownloadToggle.checked = saved.autoDownload;
+      if (Array.isArray(saved.formats) && saved.formats.length > 0) {
+        formatChips.querySelectorAll('input').forEach((input) => {
+          input.checked = saved.formats.includes(input.value);
+          input.closest('.chip')?.classList.toggle('active', input.checked);
+        });
+      }
+      if (saved.concurrency) concurrencySelect.value = String(saved.concurrency);
+      if (saved.mirror) mirrorSelect.value = saved.mirror;
+      if (typeof saved.images === 'boolean') imagesToggle.checked = saved.images;
+      if (typeof saved.useCache === 'boolean') cacheToggle.checked = saved.useCache;
+      if (typeof saved.splitByVolume === 'boolean') splitVolumesToggle.checked = saved.splitByVolume;
+      if (typeof saved.autoSave === 'boolean') autoSaveToggle.checked = saved.autoSave;
+    } catch {
+      // ignore
+    }
+  }
+
+  // Format chip click sync (always keep at least 1 format checked)
+  formatChips.querySelectorAll('.chip').forEach((chip) => {
+    const input = chip.querySelector('input');
+    input.addEventListener('change', () => {
+      if (getSelectedFormats().length === 0 || !formatChips.querySelector('input:checked')) {
+        input.checked = true;
+      }
+      formatChips.querySelectorAll('.chip').forEach((c) => {
+        c.classList.toggle('active', c.querySelector('input').checked);
+      });
+      savePrefs();
+    });
+  });
+
+  [autoDownloadToggle, concurrencySelect, mirrorSelect, imagesToggle, cacheToggle, splitVolumesToggle, autoSaveToggle].forEach(
+    (el) => el.addEventListener('change', savePrefs)
+  );
+
+  // --- Actions: Enqueue & Inspect ---
+
+  async function enqueueDownloadUrls(urls, extraOptions = {}) {
+    if (!urls || urls.length === 0) {
+      showToast('Paste or drop a valid novel URL first.', 'error');
+      return;
+    }
+
+    try {
+      const payload = {
+        urls,
+        ...getCurrentOptions(extraOptions)
+      };
+      const res = await apiJson('/api/download', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      });
+      const count = res.jobs?.length || urls.length;
+      showToast(
+        count === 1 ? 'Download started!' : `Queued ${count} novels for download!`,
+        'success'
+      );
+      urlInput.value = '';
+      hidePreview();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function handleInspect() {
+    const urls = extractUrlsFromText(urlInput.value);
+    if (urls.length === 0) {
+      showToast('Paste a novel URL first to preview volumes.', 'error');
+      return;
+    }
+
+    inspectBtn.disabled = true;
+    inspectBtn.textContent = 'Loading...';
+    try {
+      const info = await apiJson('/api/inspect', {
+        method: 'POST',
+        body: JSON.stringify({
+          url: urls[0],
+          mirror: mirrorSelect.value || 'auto'
+        })
+      });
+      inspectedNovel = info;
+      renderPreview(info);
+    } catch (err) {
+      showToast(`Preview failed: ${err.message}`, 'error');
+    } finally {
+      inspectBtn.disabled = false;
+      inspectBtn.textContent = 'Preview / Pick Volumes';
+    }
+  }
+
+  function hidePreview() {
+    inspectedNovel = null;
+    previewPanel.classList.add('hidden');
+    previewPanel.innerHTML = '';
+  }
+
+  function renderPreview(info) {
+    const coverHtml = info.coverUrl
+      ? `<img class="preview-cover" src="/api/image-proxy?url=${encodeURIComponent(info.coverUrl)}" alt="Cover" onerror="this.style.display='none'">`
+      : '';
+
+    const volChecks = (info.volumes || [])
+      .map(
+        (v) => `
+        <label class="vol-check">
+          <input type="checkbox" class="preview-vol-cb" value="${v.index}" checked>
+          <span title="${escapeHtml(v.title)}">${escapeHtml(v.title)} (${v.chapterCount})</span>
+        </label>`
+      )
+      .join('');
+
+    previewPanel.innerHTML = `
+      <div class="preview-top">
+        ${coverHtml}
+        <div class="preview-meta">
+          <h3>${escapeHtml(info.title)}</h3>
+          <p>Author: <strong>${escapeHtml(info.author)}</strong> • ${info.volumes.length} volume(s) • ${info.totalChapters} chapters${info.cachedCount > 0 ? ` • ${info.cachedCount} cached` : ''}</p>
+          ${info.normalizedFromChapter ? '<p style="color: var(--primary); margin-top:4px;">Detected chapter URL — switched to full novel page.</p>' : ''}
+        </div>
+      </div>
+
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <span class="opt-label">Select Volumes</span>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="previewSelectAll" class="btn btn-sm btn-ghost">Select All</button>
+            <button type="button" id="previewSelectNone" class="btn btn-sm btn-ghost">Clear</button>
+          </div>
+        </div>
+        <div class="volume-grid">${volChecks}</div>
+      </div>
+
+      <div class="preview-footer">
+        <div class="range-inline">
+          <span class="opt-label">Or Chapter Range</span>
+          <input type="text" id="previewChapterRange" placeholder="e.g. 1-50, 80-">
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="previewCancelBtn" class="btn btn-sm btn-ghost">Close</button>
+          <button type="button" id="previewStartBtn" class="btn btn-sm btn-primary">Download Selected</button>
+        </div>
+      </div>
+    `;
+
+    previewPanel.classList.remove('hidden');
+
+    document.getElementById('previewSelectAll').onclick = () => {
+      previewPanel.querySelectorAll('.preview-vol-cb').forEach((cb) => (cb.checked = true));
+    };
+    document.getElementById('previewSelectNone').onclick = () => {
+      previewPanel.querySelectorAll('.preview-vol-cb').forEach((cb) => (cb.checked = false));
+    };
+    document.getElementById('previewCancelBtn').onclick = hidePreview;
+
+    document.getElementById('previewStartBtn').onclick = () => {
+      const chapRange = document.getElementById('previewChapterRange').value.trim();
+      const allCbs = Array.from(previewPanel.querySelectorAll('.preview-vol-cb'));
+      const selectedVols = allCbs.filter((cb) => cb.checked).map((cb) => cb.value);
+
+      const extra = {};
+      if (chapRange) {
+        extra.chapters = chapRange;
+      } else if (selectedVols.length === 0) {
+        showToast('Select at least one volume or enter a chapter range.', 'error');
+        return;
+      } else if (selectedVols.length < allCbs.length) {
+        extra.volumes = selectedVols.join(',');
+      }
+
+      enqueueDownloadUrls([info.finalUrl], extra);
+    };
+  }
+
+  downloadNowBtn.addEventListener('click', () => {
+    const urls = extractUrlsFromText(urlInput.value);
+    enqueueDownloadUrls(urls);
+  });
+
+  inspectBtn.addEventListener('click', handleInspect);
+
+  // Enter inside URL textarea submits immediately (Shift+Enter adds newline for batch URLs)
+  urlInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      const urls = extractUrlsFromText(urlInput.value);
+      enqueueDownloadUrls(urls);
+    }
+  });
+
+  // Auto-download on paste into textarea
+  urlInput.addEventListener('paste', (e) => {
+    const pasted = e.clipboardData?.getData('text') || '';
+    const urls = extractUrlsFromText(pasted);
+    if (urls.length > 0 && autoDownloadToggle.checked) {
+      e.preventDefault();
+      urlInput.value = urls.join('\n');
+      enqueueDownloadUrls(urls);
+    }
+  });
+
+  // Global paste anywhere on the page (when modal is closed and not typing in an input)
+  document.addEventListener('paste', (e) => {
+    if (!settingsModal.classList.contains('hidden')) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+    const pasted = e.clipboardData?.getData('text') || '';
+    const urls = extractUrlsFromText(pasted);
+    if (urls.length > 0) {
+      e.preventDefault();
+      urlInput.value = urls.join('\n');
+      if (autoDownloadToggle.checked) {
+        enqueueDownloadUrls(urls);
+      } else {
+        urlInput.focus();
+      }
+    }
+  });
+
+  // Global Drag-and-Drop URL support (drag link from browser address bar or bookmark anywhere!)
+  let dragDepth = 0;
+
+  window.addEventListener('dragenter', (e) => {
+    if (!settingsModal.classList.contains('hidden')) return;
+    e.preventDefault();
+    dragDepth++;
+    globalDropOverlay.classList.remove('hidden');
+    dropZone.classList.add('drag-active');
+  });
+
+  window.addEventListener('dragover', (e) => {
+    if (!settingsModal.classList.contains('hidden')) return;
+    e.preventDefault();
+  });
+
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) {
+      globalDropOverlay.classList.add('hidden');
+      dropZone.classList.remove('drag-active');
+    }
+  });
+
+  window.addEventListener('drop', (e) => {
+    if (!settingsModal.classList.contains('hidden')) return;
+    e.preventDefault();
+    dragDepth = 0;
+    globalDropOverlay.classList.add('hidden');
+    dropZone.classList.remove('drag-active');
+
+    const uriList = e.dataTransfer?.getData('text/uri-list') || '';
+    const plainText = e.dataTransfer?.getData('text/plain') || '';
+    const urls = extractUrlsFromText(`${uriList}\n${plainText}`);
+
+    if (urls.length > 0) {
+      urlInput.value = urls.join('\n');
+      if (autoDownloadToggle.checked) {
+        enqueueDownloadUrls(urls);
+      } else {
+        showToast(`Link dropped (${urls.length}). Click "Download All Chapters" to start.`, 'info');
+      }
+    } else {
+      showToast('No URL detected in dropped item.', 'error');
+    }
+  });
+
+  // --- Rendering: Session, Jobs, Library, Cache ---
+
+  function renderSession(session) {
+    sessionDot.className = 'dot';
+    if (session?.exists && session.hasCfClearance) {
+      sessionDot.classList.add('ok');
+      sessionLabel.textContent = `Cookies OK (${session.count})`;
+      modalSessionSummary.textContent = `Active (${session.count} cookies, cf_clearance OK)`;
+    } else if (session?.exists) {
+      sessionDot.classList.add('warn');
+      sessionLabel.textContent = `Cookies (${session.count}, no cf_clearance)`;
+      modalSessionSummary.textContent = `Active (${session.count} cookies, cf_clearance missing)`;
+    } else {
+      sessionLabel.textContent = 'No Cookies';
+      modalSessionSummary.textContent = 'No cookies saved';
+    }
+  }
+
+  function renderJobs() {
+    const ordered = jobsOrder.map((id) => jobsMap.get(id)).filter(Boolean);
+    jobCountBadge.textContent = String(ordered.length);
+
+    if (ordered.length === 0) {
+      jobsList.innerHTML =
+        '<div class="empty-state">Drop or paste any DocLN novel link above to start downloading automatically.</div>';
+      return;
+    }
+
+    jobsList.innerHTML = ordered
+      .map((job) => {
+        const title = job.novel?.title || job.url;
+        const author = job.novel?.author ? `Author: ${escapeHtml(job.novel.author)}` : escapeHtml(job.url);
+        const mirrorTag = job.novel?.host ? ` • ${escapeHtml(job.novel.host)}` : '';
+        const pct =
+          job.status === 'completed'
+            ? 100
+            : job.total > 0
+              ? Math.min(100, Math.round((job.current / job.total) * 100))
+              : job.status === 'running'
+                ? 6
+                : 0;
+
+        const coverHtml = job.novel?.coverUrl
+          ? `<img class="job-cover" src="/api/image-proxy?url=${encodeURIComponent(job.novel.coverUrl)}" alt="Cover" onerror="this.outerHTML='<div class=job-cover>LN</div>'">`
+          : `<div class="job-cover">LN</div>`;
+
+        let progressLabel = job.message || '';
+        if (job.phase === 'downloading' && job.chapterTitle) {
+          progressLabel = `${job.chapterTitle}`;
+        } else if (job.phase === 'images' && job.imagesTotal > 0) {
+          progressLabel = `Embedding offline images: ${job.imagesDone}/${job.imagesTotal}`;
+        }
+
+        const ratioText =
+          job.total > 0
+            ? `${job.current}/${job.total} ch. (${pct}%)${job.cachedCount > 0 ? ` • ${job.cachedCount} cached` : ''}${job.failedCount > 0 ? ` • ${job.failedCount} failed` : ''}`
+            : escapeHtml(job.phase);
+
+        const fileButtons = (job.outputFiles || [])
+          .map((f) => {
+            const volSuffix = f.volume ? ` (${f.volume})` : '';
+            const label = `Download ${f.format.toUpperCase()}${volSuffix}`;
+            const viewBtn = f.viewUrl
+              ? `<a class="btn btn-sm btn-ghost" href="${escapeHtml(f.viewUrl)}" target="_blank" rel="noopener">Read HTML</a>`
+              : '';
+            return `<a class="btn btn-sm btn-success" href="${escapeHtml(f.downloadUrl)}" download="${escapeHtml(f.name)}">${escapeHtml(label)}</a>${viewBtn}`;
+          })
+          .join('');
+
+        const folderBtn = job.outputFolderRel
+          ? `<button class="btn btn-sm btn-ghost" data-open-folder="${escapeHtml(job.outputFolderRel)}" type="button">Open Folder</button>`
+          : '';
+
+        const cancelBtn =
+          job.status === 'running' || job.status === 'queued'
+            ? `<button class="btn btn-sm btn-danger" data-cancel-job="${escapeHtml(job.id)}" type="button">Cancel</button>`
+            : '';
+
+        const retryBtn =
+          job.status === 'failed' || job.status === 'cancelled' || (job.status === 'completed' && job.failedCount > 0)
+            ? `<button class="btn btn-sm btn-primary" data-retry-job="${escapeHtml(job.id)}" type="button">${job.failedCount > 0 && job.status === 'completed' ? 'Retry Failed Chapters' : 'Retry'}</button>`
+            : '';
+
+        const dismissBtn =
+          job.status !== 'running'
+            ? `<button class="btn btn-sm btn-ghost" data-delete-job="${escapeHtml(job.id)}" type="button">Dismiss</button>`
+            : '';
+
+        const logsText = (job.logs || []).map((l) => `[${l.time}] ${l.text}`).join('\n');
+
+        return `
+          <article class="job-card status-${escapeHtml(job.status)}">
+            ${coverHtml}
+            <div class="job-main">
+              <div class="job-header">
+                <div>
+                  <div class="job-title">${escapeHtml(title)}</div>
+                  <div class="job-sub">${author}${mirrorTag} • Format: ${escapeHtml((job.options?.format || 'epub').toUpperCase())}</div>
+                </div>
+                <span class="status-badge badge-${escapeHtml(job.status)}">${escapeHtml(job.status)}</span>
+              </div>
+
+              <div class="progress-wrap">
+                <div class="progress-meta">
+                  <span class="progress-chapter">${escapeHtml(progressLabel)}</span>
+                  <span>${escapeHtml(ratioText)}</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" style="width: ${pct}%"></div>
+                </div>
+              </div>
+
+              <div class="job-actions">
+                ${fileButtons}
+                ${folderBtn}
+                ${retryBtn}
+                ${cancelBtn}
+                ${dismissBtn}
+              </div>
+
+              ${
+                logsText
+                  ? `<details class="job-logs"><summary>Activity log (${job.logs.length})</summary><pre>${escapeHtml(logsText)}</pre></details>`
+                  : ''
+              }
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  function renderLibrary() {
+    libraryCountBadge.textContent = String(downloads.length);
+    if (downloads.length === 0) {
+      libraryList.innerHTML = '<div class="empty-state">No exported files found in <code>cli/downloads/</code> yet.</div>';
+      return;
+    }
+
+    libraryList.innerHTML = downloads
+      .map(
+        (file) => `
+        <div class="lib-item">
+          <div class="lib-name">${escapeHtml(file.name)}</div>
+          <div class="lib-meta">
+            <span class="fmt-tag">${escapeHtml(file.format)}</span>
+            <span>${formatBytes(file.size)}</span>
+            ${file.folder ? `<span>${escapeHtml(file.folder)}</span>` : ''}
+          </div>
+          <div class="lib-actions">
+            <a class="btn btn-sm btn-success" href="${escapeHtml(file.downloadUrl)}" download="${escapeHtml(file.name)}">Download</a>
+            ${file.viewUrl ? `<a class="btn btn-sm btn-ghost" href="${escapeHtml(file.viewUrl)}" target="_blank" rel="noopener">Read</a>` : ''}
+            <button class="btn btn-sm btn-ghost" data-open-folder="${escapeHtml(file.folder || '')}" type="button">Folder</button>
+          </div>
+        </div>`
+      )
+      .join('');
+  }
+
+  function renderCache() {
+    cacheCountBadge.textContent = String(cachedNovels.length);
+    if (cachedNovels.length === 0) {
+      cacheList.innerHTML = '<div class="muted" style="font-size:12.5px;">No cached novels.</div>';
+      return;
+    }
+
+    cacheList.innerHTML = cachedNovels
+      .map(
+        (c) => `
+        <div class="cache-item">
+          <div style="min-width:0;">
+            <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(c.title)}</div>
+            <div class="muted" style="font-size:11.5px;">${c.cachedCount} ok${c.failedCount > 0 ? `, ${c.failedCount} failed` : ''}</div>
+          </div>
+          <button class="btn btn-sm btn-danger" data-clear-cache="${escapeHtml(c.novelId)}" type="button">Delete</button>
+        </div>`
+      )
+      .join('');
+  }
+
+  // Event delegation for Job, Library, and Cache action buttons
+  document.addEventListener('click', async (e) => {
+    const cancelBtn = e.target.closest('[data-cancel-job]');
+    if (cancelBtn) {
+      const id = cancelBtn.dataset.cancelJob;
+      try {
+        await apiJson(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+        showToast('Cancelling download...', 'info');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+
+    const retryBtn = e.target.closest('[data-retry-job]');
+    if (retryBtn) {
+      const id = retryBtn.dataset.retryJob;
+      try {
+        await apiJson(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+        showToast('Retrying download (using cached chapters)...', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+
+    const delBtn = e.target.closest('[data-delete-job]');
+    if (delBtn) {
+      const id = delBtn.dataset.deleteJob;
+      try {
+        await apiJson(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+
+    const folderBtn = e.target.closest('[data-open-folder]');
+    if (folderBtn) {
+      try {
+        await apiJson('/api/open-folder', {
+          method: 'POST',
+          body: JSON.stringify({ path: folderBtn.dataset.openFolder || '' })
+        });
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      return;
+    }
+
+    const cacheDelBtn = e.target.closest('[data-clear-cache]');
+    if (cacheDelBtn) {
+      const novelId = cacheDelBtn.dataset.clearCache;
+      try {
+        await apiJson(`/api/cache/${encodeURIComponent(novelId)}`, { method: 'DELETE' });
+        showToast('Novel cache cleared.', 'info');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    }
+  });
+
+  openFolderBtn.addEventListener('click', async () => {
+    try {
+      await apiJson('/api/open-folder', { method: 'POST', body: JSON.stringify({}) });
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  refreshLibraryBtn.addEventListener('click', async () => {
+    try {
+      const data = await apiJson('/api/downloads');
+      downloads = data.downloads || [];
+      renderLibrary();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // --- Settings Modal (Cookies & Cache) ---
+
+  function openModal() {
+    settingsModal.classList.remove('hidden');
+  }
+  function closeModal() {
+    settingsModal.classList.add('hidden');
+  }
+
+  cookieStatusBtn.addEventListener('click', openModal);
+  closeSettingsBtn.addEventListener('click', closeModal);
+  settingsModal.addEventListener('click', (e) => {
+    if (e.target === settingsModal) closeModal();
+  });
+
+  // Allow dropping a cookies.json file straight onto the cookie textarea
+  cookieInput.addEventListener('dragover', (e) => e.preventDefault());
+  cookieInput.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      cookieInput.value = String(reader.result || '');
+      showToast(`Loaded ${file.name}. Click "Import Cookies" to save.`, 'info');
+    };
+    reader.readAsText(file);
+  });
+
+  saveCookiesBtn.addEventListener('click', async () => {
+    const cookieStr = cookieInput.value.trim();
+    if (!cookieStr) {
+      showToast('Paste cookies first.', 'error');
+      return;
+    }
+    try {
+      const res = await apiJson('/api/session/cookies', {
+        method: 'POST',
+        body: JSON.stringify({ cookieStr })
+      });
+      cookieInput.value = '';
+      renderSession(res.session);
+      showToast(
+        res.hasCfClearance
+          ? `Imported ${res.count} cookies (cf_clearance OK).`
+          : `Imported ${res.count} cookies (cf_clearance not found).`,
+        res.hasCfClearance ? 'success' : 'info'
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  clearCookiesBtn.addEventListener('click', async () => {
+    try {
+      const res = await apiJson('/api/session/cookies', { method: 'DELETE' });
+      renderSession(res.session);
+      showToast('Saved cookies cleared.', 'info');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  clearAllCacheBtn.addEventListener('click', async () => {
+    try {
+      const res = await apiJson('/api/cache', { method: 'DELETE' });
+      cachedNovels = res.cachedNovels || [];
+      renderCache();
+      showToast('All chapter cache cleared.', 'info');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  // --- SSE Real-Time Connection ---
+
+  function handleJobUpdate(job) {
+    const prev = jobsMap.get(job.id);
+    if (!jobsOrder.includes(job.id)) {
+      jobsOrder.unshift(job.id);
+    }
+    jobsMap.set(job.id, job);
+    renderJobs();
+
+    // Auto-trigger browser file download when a newly finished job completes
+    if (
+      initialSnapshotLoaded &&
+      autoSaveToggle.checked &&
+      job.status === 'completed' &&
+      prev?.status !== 'completed' &&
+      !autoSavedJobIds.has(job.id) &&
+      Array.isArray(job.outputFiles) &&
+      job.outputFiles.length > 0
+    ) {
+      autoSavedJobIds.add(job.id);
+      job.outputFiles.forEach((f, idx) => {
+        setTimeout(() => triggerBrowserDownload(f.downloadUrl, f.name), idx * 350);
+      });
+      showToast(`Finished "${job.novel?.title || 'novel'}"! Downloading file...`, 'success');
+    } else if (initialSnapshotLoaded && job.status === 'failed' && prev?.status !== 'failed') {
+      showToast(`Download failed: ${job.error || job.message}`, 'error');
+    }
+  }
+
+  function connectSSE() {
+    const es = new EventSource('/api/events');
+
+    es.onopen = () => {
+      sseStatus.textContent = 'Live connected';
+    };
+
+    es.onerror = () => {
+      sseStatus.textContent = 'Reconnecting...';
+    };
+
+    es.addEventListener('snapshot', (e) => {
+      const data = JSON.parse(e.data);
+      jobsMap = new Map();
+      jobsOrder = [];
+      for (const j of data.jobs || []) {
+        jobsMap.set(j.id, j);
+        jobsOrder.push(j.id);
+        if (j.status === 'completed') {
+          autoSavedJobIds.add(j.id);
+        }
+      }
+      initialSnapshotLoaded = true;
+      cachedNovels = data.cachedNovels || [];
+      downloads = data.downloads || [];
+      renderSession(data.session);
+      renderJobs();
+      renderLibrary();
+      renderCache();
+    });
+
+    es.addEventListener('job', (e) => {
+      handleJobUpdate(JSON.parse(e.data));
+    });
+
+    es.addEventListener('session', (e) => {
+      renderSession(JSON.parse(e.data));
+    });
+
+    es.addEventListener('cache', (e) => {
+      cachedNovels = JSON.parse(e.data) || [];
+      renderCache();
+    });
+
+    es.addEventListener('downloads', (e) => {
+      downloads = JSON.parse(e.data) || [];
+      renderLibrary();
+    });
+  }
+
+  loadPrefs();
+  connectSSE();
+})();

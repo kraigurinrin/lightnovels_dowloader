@@ -1,51 +1,48 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <title>DocLN Downloader</title>
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <div class="app-container">
-    <!-- Header -->
     <header class="app-header">
       <div class="logo">
         <span class="logo-icon">📖</span>
         <h1>DocLN Downloader</h1>
       </div>
-      <span class="version">v1.0.0</span>
+      <span class="version">v2.0.0</span>
     </header>
 
-    <!-- Info Card -->
     <div class="novel-card" id="novelCard">
       <div class="placeholder-msg">
-        ダウンロードを開始するには、<b>docln.net</b> の小説ページにアクセスしてください。<br>
-        <span style="font-size: 11px; opacity: 0.8;">(Please visit a novel page on <b>docln.net</b> to start downloading.)</span>
+        Open a novel table-of-contents page on <b>docln.net</b>, <b>docln.sbs</b>, or <b>ln.hako.vn</b> to download.
       </div>
       <div class="novel-info hidden" id="novelInfo">
-        <h3 id="novelTitle" class="novel-title">小説情報を取得中... (Loading...)</h3>
-        <p id="novelAuthor" class="novel-author">著者 (Author): ...</p>
-        <span class="badge" id="chapterCount">0 章 (0 chapters)</span>
+        <h3 id="novelTitle" class="novel-title">Loading...</h3>
+        <p id="novelAuthor" class="novel-author">Author: ...</p>
+        <span class="badge" id="chapterCount">0 chapters</span>
       </div>
     </div>
 
-    <!-- Main Form Options -->
+    <div id="statusBanner" class="status-banner hidden"></div>
+
     <div class="form-container disabled" id="formContainer">
       <section class="section">
-        <h4 class="section-title">1. 出力形式 (Output Format)</h4>
+        <h4 class="section-title">1. Output Format</h4>
         <div class="format-options">
           <label class="format-btn active">
             <input type="radio" name="format" value="epub" checked>
             <span>EPUB</span>
           </label>
           <label class="format-btn">
-            <input type="radio" name="format" value="txt">
-            <span>TXT</span>
-          </label>
-          <label class="format-btn">
             <input type="radio" name="format" value="html">
             <span>HTML</span>
+          </label>
+          <label class="format-btn">
+            <input type="radio" name="format" value="txt">
+            <span>TXT</span>
           </label>
           <label class="format-btn">
             <input type="radio" name="format" value="md">
@@ -55,56 +52,58 @@
       </section>
 
       <section class="section">
-        <h4 class="section-title">2. ダウンロード範囲 (Download Range)</h4>
+        <h4 class="section-title">2. Chapter Scope</h4>
         <div class="range-options">
           <label class="radio-label">
             <input type="radio" name="range" value="all" checked>
-            <span>すべての章 (All chapters)</span>
+            <span>All chapters</span>
           </label>
           <label class="radio-label">
+            <input type="radio" name="range" value="volume">
+            <span>Single volume</span>
+          </label>
+          <select id="volumeSelect" class="volume-select hidden"></select>
+          <label class="radio-label">
             <input type="radio" name="range" value="custom">
-            <span>章を指定する (Select chapters):</span>
+            <span>Custom chapter range</span>
           </label>
           <div class="range-inputs hidden" id="rangeInputs">
-            <input type="number" id="startChapter" placeholder="開始" min="1" value="1">
-            <span>から (to)</span>
-            <input type="number" id="endChapter" placeholder="終了" min="1">
+            <input type="number" id="startChapter" placeholder="Start" min="1" value="1">
+            <span>to</span>
+            <input type="number" id="endChapter" placeholder="End" min="1">
           </div>
         </div>
       </section>
 
       <section class="section">
         <div class="slider-header">
-          <h4 class="section-title">3. 速度とアンチバン (Speed & Anti-Ban)</h4>
-          <span class="slider-val" id="delayVal">5s</span>
+          <h4 class="section-title">3. Request Delay</h4>
+          <span class="slider-val" id="delayVal">1s</span>
         </div>
         <div class="slider-container">
-          <input type="range" id="delaySlider" min="2" max="10" value="5" step="1">
+          <input type="range" id="delaySlider" min="0" max="10" value="1" step="1">
           <div class="slider-labels">
-            <span>高速・非推奨 (Fast - Risky)</span>
-            <span>低速・安全 (Slow - Safe)</span>
+            <span>Fast (0s)</span>
+            <span>Conservative (10s)</span>
           </div>
         </div>
       </section>
 
-      <!-- Action Button -->
-      <button class="btn btn-primary" id="downloadBtn">📥 ダウンロード開始 (Start Download)</button>
+      <button class="btn btn-primary" id="downloadBtn" type="button">Start Download</button>
     </div>
 
-    <!-- Progress UI -->
     <div class="progress-container hidden" id="progressContainer">
       <div class="progress-header">
-        <span id="progressStatus">ダウンロード準備中... (Preparing...)</span>
+        <span id="progressStatus">Preparing...</span>
         <span id="progressRatio">0/0</span>
       </div>
       <div class="progress-bar-bg">
         <div class="progress-bar-fill" id="progressBarFill" style="width: 0%"></div>
       </div>
       <div class="anti-ban-indicator" id="antiBanStatus">
-        ダウンロード中はこのポップアップを閉じないでください。<br>
-        <span style="font-size: 10px; opacity: 0.8;">(Please do not close this popup during download.)</span>
+        Downloads continue in the background even if you close this popup.
       </div>
-      <button class="btn btn-secondary" id="cancelBtn">キャンセル (Cancel)</button>
+      <button class="btn btn-secondary" id="cancelBtn" type="button">Cancel Download</button>
     </div>
   </div>
 

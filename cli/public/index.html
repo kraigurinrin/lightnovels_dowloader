@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DocLN Downloader — Auto Download UI</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- Full-window drag-and-drop overlay -->
+  <div id="globalDropOverlay" class="drop-overlay hidden" aria-hidden="true">
+    <div class="drop-overlay-card">
+      <div class="drop-overlay-icon">⬇</div>
+      <h2>Drop Novel Link Here</h2>
+      <p>Automatically fetches all chapters and exports your chosen format(s)</p>
+    </div>
+  </div>
+
+  <!-- Top Navigation Bar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">LN</div>
+        <div>
+          <h1>DocLN Downloader</h1>
+          <p class="brand-sub">Drop a novel link — downloads all chapters automatically</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="openFolderBtn" class="pill-btn" type="button" title="Open downloads folder">
+          Folder
+        </button>
+        <button id="cookieStatusBtn" class="pill-btn status-pill" type="button" title="Manage cookies & cache">
+          <span class="dot" id="sessionDot"></span>
+          <span id="sessionLabel">Checking session...</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <!-- Hero Drop / Paste Zone -->
+    <section class="hero-card" id="dropZone">
+      <div class="hero-head">
+        <div>
+          <h2>Drop or Paste Novel Link</h2>
+          <p class="muted">
+            Supports <code>docln.net</code>, <code>docln.sbs</code>, and <code>ln.hako.vn</code> — single novel URL, chapter URL, or multiple URLs (one per line).
+          </p>
+        </div>
+        <label class="switch-chip" title="Immediately start downloading as soon as you paste or drop a link">
+          <input type="checkbox" id="autoDownloadToggle" checked>
+          <span class="switch-track"></span>
+          <span class="switch-label">Auto-download on paste/drop</span>
+        </label>
+      </div>
+
+      <div class="input-row">
+        <textarea
+          id="urlInput"
+          rows="2"
+          spellcheck="false"
+          placeholder="Paste or drag a link here, e.g. https://docln.net/truyen/9193-kurasu-de-nibanme-ni-kawaii-onna-no-ko-to-tomodachi-ni-natta"
+        ></textarea>
+        <div class="input-actions">
+          <button id="downloadNowBtn" class="btn btn-primary" type="button">
+            Download All Chapters
+          </button>
+          <button id="inspectBtn" class="btn btn-ghost" type="button" title="Preview cover, volumes & pick specific chapters">
+            Preview / Pick Volumes
+          </button>
+        </div>
+      </div>
+
+      <!-- Format & Options Strip -->
+      <div class="options-bar">
+        <div class="opt-group">
+          <span class="opt-label">Formats</span>
+          <div class="chip-row" id="formatChips">
+            <label class="chip active"><input type="checkbox" value="epub" checked> EPUB</label>
+            <label class="chip"><input type="checkbox" value="html"> HTML</label>
+            <label class="chip"><input type="checkbox" value="txt"> TXT</label>
+            <label class="chip"><input type="checkbox" value="md"> MD</label>
+          </div>
+        </div>
+
+        <div class="opt-group">
+          <span class="opt-label">Speed</span>
+          <select id="concurrencySelect" class="mini-select" aria-label="Concurrent chapters">
+            <option value="3">3 concurrent (Safe)</option>
+            <option value="5" selected>5 concurrent (Fast)</option>
+            <option value="10">10 concurrent (Turbo)</option>
+          </select>
+        </div>
+
+        <div class="opt-group">
+          <span class="opt-label">Mirror</span>
+          <select id="mirrorSelect" class="mini-select" aria-label="Mirror mode">
+            <option value="auto" selected>Auto fallback</option>
+            <option value="docln.sbs">docln.sbs</option>
+            <option value="docln.net">docln.net</option>
+            <option value="ln.hako.vn">ln.hako.vn</option>
+            <option value="original">Original only</option>
+          </select>
+        </div>
+
+        <div class="opt-group opt-checks">
+          <label class="inline-check"><input type="checkbox" id="imagesToggle" checked> Offline images</label>
+          <label class="inline-check"><input type="checkbox" id="cacheToggle" checked> Resume cache</label>
+          <label class="inline-check"><input type="checkbox" id="splitVolumesToggle"> Split per volume</label>
+          <label class="inline-check"><input type="checkbox" id="autoSaveToggle" checked> Auto-save file</label>
+        </div>
+      </div>
+
+      <!-- Optional Novel Preview & Volume Picker Panel -->
+      <div id="previewPanel" class="preview-panel hidden"></div>
+    </section>
+
+    <!-- Toast Notifications -->
+    <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+    <!-- Active Jobs & Queue -->
+    <section class="section">
+      <div class="section-head">
+        <h3>Downloads &amp; Queue <span id="jobCountBadge" class="count-pill">0</span></h3>
+        <span class="sse-status" id="sseStatus">Connecting...</span>
+      </div>
+      <div id="jobsList" class="jobs-list">
+        <div class="empty-state">
+          Drop or paste any DocLN novel link above to start downloading automatically.
+        </div>
+      </div>
+    </section>
+
+    <!-- Saved Library on Disk -->
+    <section class="section">
+      <div class="section-head">
+        <h3>Saved Files in <code>cli/downloads/</code> <span id="libraryCountBadge" class="count-pill">0</span></h3>
+        <button id="refreshLibraryBtn" class="btn btn-sm btn-ghost" type="button">Refresh</button>
+      </div>
+      <div id="libraryList" class="library-list">
+        <div class="empty-state">No exported files yet.</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Settings Modal: Cookies & Cache -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="settingsModalTitle">Cookies &amp; Cache</h3>
+        <button id="closeSettingsBtn" class="icon-close" type="button" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="modal-section">
+          <div class="modal-section-head">
+            <h4>Cloudflare / Login Cookies</h4>
+            <span id="modalSessionSummary" class="muted">...</span>
+          </div>
+          <p class="help-text">
+            If Cloudflare blocks requests, export cookies from <strong>Cookie-Editor (JSON)</strong>, copy the <code>Cookie:</code> request header from DevTools Network tab, or paste the DevTools Application &gt; Cookies table. You can also drop a <code>.json</code> cookie file into the box below.
+          </p>
+          <textarea
+            id="cookieInput"
+            rows="5"
+            spellcheck="false"
+            placeholder="Paste Cookie-Editor JSON, raw Cookie header, DevTools table, or drop a cookies.json file here..."
+          ></textarea>
+          <div class="modal-actions">
+            <button id="saveCookiesBtn" class="btn btn-primary btn-sm" type="button">Import Cookies</button>
+            <button id="clearCookiesBtn" class="btn btn-danger btn-sm" type="button">Clear Cookies</button>
+          </div>
+        </div>
+
+        <hr class="modal-divider">
+
+        <div class="modal-section">
+          <div class="modal-section-head">
+            <h4>Chapter Cache <span id="cacheCountBadge" class="count-pill">0</span></h4>
+            <button id="clearAllCacheBtn" class="btn btn-danger btn-sm" type="button">Clear All Cache</button>
+          </div>
+          <p class="help-text">
+            Downloaded chapters &amp; images are cached locally so retries, resumes, and re-exports are instant.
+          </p>
+          <div id="cacheList" class="cache-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

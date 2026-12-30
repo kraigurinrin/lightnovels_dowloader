@@ -1,111 +1,136 @@
 # DocLN Light Novel Downloader
 
-This toolkit is designed to download offline Light Novel files from the **docln.net** platform (and its mirrors like `ln.hako.vn`, `docln.sbs`). It is built specifically with rate-limiting and anti-ban mechanisms to avoid IP bans during batch downloading.
+Toolkit for downloading Light Novels offline from **docln.net** and its mirrors (**docln.sbs**, **ln.hako.vn**).
 
-The project contains two distinct download solutions:
-1. **CLI Script (Node.js + Playwright)**: A powerful command-line interface that controls an instance of the Edge browser to bypass Cloudflare protection and persist session authentication.
-2. **Edge Extension (Manifest V3)**: A browser extension installed directly in Microsoft Edge, offering an inline download button overlay and a control modal directly inside the webpage.
+Includes three ways to download:
+1. **Web UI (`npm run ui` / `start-ui.bat`)**: Drag-and-drop or paste any DocLN novel link (or multiple links) and it automatically fetches all chapters, embeds offline cover/illustrations, and downloads the exported file.
+2. **CLI Tool (`cli/`)**: Interactive terminal menu & scriptable CLI flags with local chapter cache & resume, failed-chapter retry, volume selection/splitting, and offline image embedding.
+3. **Edge / Chrome Extension (`extension/`)**: Manifest V3 browser extension with toolbar popup and on-page download modal, `#chapter-c-protected` decryption, cover embedding, and background downloading.
 
-Both tools support exporting to **EPUB**, **TXT**, **HTML**, and **Markdown (MD)** formats simultaneously.
-
----
-
-## Anti-Ban Mechanism
-
-To prevent Cloudflare security checks and avoid IP rate-limiting, the tools employ the following strategies:
-- **Real Browser Automation**: Commands execute through a real Edge browser instance, presenting valid browser TLS/JA3 fingerprints.
-- **Random Delays**: Random sleep intervals (e.g., 3s - 8s) are injected between chapter downloads to simulate natural reading behaviors.
-- **Human-like Scrolling**: The browser scrolls down pages at varying rates and pauses periodically before extracting text.
-- **Session / Cookie Reuse**: Session cookies generated from the initial bypass check are saved and reused, reducing the frequency of Cloudflare challenges.
-- **Batch Pause**: The download pipeline pauses for an extended period (30s - 60s) after every batch of 10 chapters.
+Supported export formats: **EPUB**, **HTML** (self-contained offline reader with dark/sepia/light themes, font controls, search & mobile TOC drawer), **TXT**, and **Markdown (MD)**.
 
 ---
 
-## 1. CLI Script Guide (Node.js)
+## 1. Web UI (Drop Link → Auto-Download)
+
+Start the local dashboard with either:
+- Double-click **`start-ui.bat`** (Windows), or
+- Run in terminal:
+  ```bash
+  cd cli
+  npm run ui
+  ```
+  *(Or `node cli/src/server.js` from the repo root. Pass `--no-open` to skip opening the browser automatically.)*
+
+Your browser will open **`http://127.0.0.1:3456`**:
+1. **Drop or paste** any novel link — e.g. `https://docln.net/truyen/9193-kurasu-de-nibanme-ni-kawaii-onna-no-ko-to-tomodachi-ni-natta` — anywhere on the page (chapter links are automatically converted to the full novel TOC, and multiple links per line are queued).
+2. With **Auto-download on paste/drop** enabled (default), downloading starts immediately with live chapter & image progress.
+3. When finished, files are saved in `cli/downloads/` and automatically downloaded in your browser (plus 1-click **Read HTML** / **Open Folder** buttons).
+4. Click the top-right **Cookies** pill to import Cloudflare cookies (paste JSON/header/table or drop a `cookies.json` file) or manage cached novels.
+
+---
+
+## 2. CLI Tool (Node.js)
 
 Directory: `cli/`
 
 ### Installation
-1. Ensure **Node.js** (v18 or higher recommended) is installed on your computer.
-2. Open your terminal in the `cli/` directory and run the following command to install dependencies:
+1. Install **Node.js v18+**
+2. Install dependencies:
    ```bash
-   npm.cmd install
+   cd cli
+   npm install
    ```
-3. Install browser binaries required by Playwright (if not already installed):
-   ```bash
-   npx playwright install chromium
-   ```
+   *(On Windows PowerShell if execution policy blocks `npm`, run `npm.cmd install`.)*
 
-### Usage
-Start a download by running the `download` command with the novel URL:
+### Interactive Mode
+
 ```bash
-node src/index.js download <NOVEL_URL> [options]
+npm start
+# or from repo root:
+node cli/src/index.js
 ```
 
-**Examples:**
+Menu options:
+- `[1] Download a novel` — choose mirror mode, format(s), scope (all / chapter range / specific volumes), per-volume splitting, offline image embedding, resume cache, and concurrency.
+- `[2] Import cookies` — paste JSON (Cookie-Editor), DevTools Application > Cookies table (multi-line supported), raw `Cookie:` header, or point to a `.json`/`.txt` cookie file.
+- `[3] Clear saved session/cookies`
+- `[4] Manage chapter cache` — inspect or clear cached novels.
+
+### Command-Line Flags (Non-Interactive Mode)
+
 ```bash
-# Download the complete novel and export to all 4 formats (EPUB, TXT, HTML, MD)
-node src/index.js download https://docln.net/truyen/12345-novel-slug
-
-# Export only EPUB and TXT, downloading chapters 1 to 50
-node src/index.js download https://docln.net/truyen/12345-novel-slug -f epub,txt -c 1-50
-
-# Run in headless mode (recommended after session cookies have been saved from a previous run)
-node src/index.js download https://docln.net/truyen/12345-novel-slug --headless
-
-# Customize random delays to range between 5 to 10 seconds between chapters
-node src/index.js download https://docln.net/truyen/12345-novel-slug -d 5000-10000
-
-# Clear old saved cookies to log in or solve Cloudflare again
-node src/index.js download https://docln.net/truyen/12345-novel-slug --clear-session
+node cli/src/index.js <novel-url> [options]
 ```
 
-**Available Options:**
-- `-f, --format <types>`: Output format selection (default: `epub,txt,html,md`, comma-separated).
-- `-c, --chapters <range>`: Selection of chapters to download (e.g., `1-50` to download chapters 1 to 50).
-- `-d, --delay <range>`: Random delay range in milliseconds (default: `3000-8000`).
-- `--headless`: Run the browser in headless mode (no visual window).
-- `--no-images`: Skip downloading chapter images to speed up retrieval and reduce file size.
-- `--clear-session`: Delete previously saved cookies in the `cookies/` folder before running.
+| Flag | Description |
+| :--- | :--- |
+| `-f, --format <list>` | Export format(s): `epub`, `txt`, `html`, `md` (comma-separated, default: `epub`) |
+| `-c, --chapters <range>` | Chapter selection: e.g. `1-50`, `10-`, `-20`, `1-5,10-15` |
+| `-v, --volumes <range>` | Volume selection: e.g. `1`, `1-3`, `2,4` |
+| `--split-volumes` | Export separate file(s) per volume |
+| `-n, --concurrency <num>` | Concurrent chapter downloads (`1`–`15`, default: `5`) |
+| `-m, --mirror <mode>` | `auto` (default, auto-fallback), `original`, `docln.sbs`, `docln.net`, `ln.hako.vn` |
+| `--no-images` | Skip downloading/embedding offline cover & chapter images |
+| `--no-cache` | Ignore cached chapters and re-download fresh |
+| `-o, --output <dir>` | Custom output directory (default: `cli/downloads/`) |
+| `--import-cookies <file>` | Import cookies from a JSON/text file |
+| `--clear-cookies` | Delete saved cookies |
+| `--clear-cache` | Clear local chapter & image cache |
+| `-h, --help` | Show help message |
+
+Examples:
+```bash
+# Download full novel as EPUB + offline HTML with 5 concurrent workers
+node cli/src/index.js https://docln.net/truyen/12345-example -f epub,html -n 5
+
+# Download Volumes 1 to 2 and export one EPUB per volume
+node cli/src/index.js https://docln.net/truyen/12345-example -v 1-2 --split-volumes
+
+# Import cookies exported from Cookie-Editor
+node cli/src/index.js --import-cookies ./cookies.json
+```
+
+### Importing Cookies (Bypassing Cloudflare)
+
+> **Important:** Cloudflare's `cf_clearance` cookie is `HttpOnly`, so `document.cookie` in the Console **cannot** read it.
+
+Use one of these methods instead:
+1. **Cookie-Editor extension** (easiest): visit `docln.net` (or `docln.sbs`), solve any check, click **Export → JSON**, then import via option `[2]` or `--import-cookies`.
+2. **DevTools Network tab**: open `F12` → **Network**, reload the page, click the main document request → **Request Headers**, copy the full `Cookie:` value, and paste into option `[2]`.
+3. **DevTools Application tab**: open `F12` → **Application → Cookies**, select all rows, copy, and paste the multi-line table into option `[2]`.
+
+Cookies are stored locally in `cli/cookies/docln_cookies.json` (git-ignored).
+
+### Running Tests
+
+```bash
+cd cli
+npm test
+```
 
 ---
 
-## 2. Edge Extension Guide
+## 3. Browser Extension (Edge / Chrome — Manifest V3)
 
 Directory: `extension/`
 
-### How to Install in Microsoft Edge
-1. Open **Microsoft Edge**.
-2. Navigate to the extension management page:
-   ```text
-   edge://extensions/
-   ```
-3. Toggle the **Developer mode** switch at the bottom-left corner of the page.
-4. Click the **Load unpacked** button at the top-left corner.
-5. Select the `extension/` directory of your project folder (`get ln/extension`).
-6. The extension named **DocLN Downloader** will be added to your browser toolbar.
+### Installation
+1. Open `edge://extensions/` (or `chrome://extensions/`).
+2. Enable **Developer mode**.
+3. Click **Load unpacked** and select the `extension/` folder.
 
-### How to Use
-You can trigger downloads in two ways:
+*(Optional: to re-download bundled extension libraries `jszip` and `turndown`, run `node download-libs.js` from the repo root.)*
 
-#### Option A: Download via Extension Popup
-1. Navigate to the table of contents page of the novel on `docln.net`.
-2. Click the **DocLN Downloader** icon in the Edge toolbar.
-3. Select your output format (EPUB / TXT / HTML / MD).
-4. Specify the download range (All chapters or select a range).
-5. Adjust the **Speed & Anti-Ban** slider (recommended setting: 4s - 6s).
-6. Click **Start Download** and monitor the progress.
-
-#### Option B: Download Directly on the Page (Recommended)
-1. On a novel's main page, a floating action button labeled **Download Novel** will appear at the bottom-right corner.
-2. Click the **Download Novel** button.
-3. An inline configuration modal will appear on the page.
-4. Select format options, chapter ranges, and delays.
-5. Click **Start Download**. The download progress bar will update directly on the page, and the browser will save the finished file automatically.
+### Usage
+- **On-page button**: Open any novel table-of-contents page (`/truyen/<slug>`) and click **Download Novel** at the bottom-right corner.
+- **Toolbar popup**: Click the **DocLN Downloader** extension icon on any novel page.
+- Choose **EPUB**, **HTML**, **TXT**, or **MD**, select **All**, a **Single Volume**, or a **Custom Chapter Range**, adjust request delay (`0s`–`10s`), and click **Start Download**. Downloads continue in the background even if you close the popup or switch tabs.
 
 ---
 
-## Output Folder
+## Output Locations
 
-- **CLI Script**: Downloaded files are saved to `cli/downloads/` inside the project folder.
-- **Edge Extension**: Downloaded files are saved to your browser's default **Downloads** directory.
+- **CLI**: `cli/downloads/<YYYY-MM-DD>_<Novel Title>/` (or `--output <dir>`)
+- **CLI Cache**: `cli/.cache/` (git-ignored; enables resume, failed-chapter retries, and fast re-exports)
+- **Extension**: Your browser's default Downloads folder (with Save As prompt)

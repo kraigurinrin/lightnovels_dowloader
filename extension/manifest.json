@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "DocLN Downloader",
-  "version": "1.0.0",
-  "description": "Tải truyện chữ offline tự động từ docln.net (Hako)",
+  "version": "2.0.0",
+  "description": "Download Light Novels offline from docln.net (Hako) as EPUB, HTML, TXT, or Markdown.",
   "permissions": [
     "activeTab",
     "storage",

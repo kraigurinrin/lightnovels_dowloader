@@ -2,9 +2,11 @@
 node_modules/
 cli/node_modules/
 
-# Local Output/Downloads
+# Local Output/Downloads & Cache
 cli/downloads/
 downloads/
+cli/.cache/
+.cache/
 
 # Session/Auth Cookies
 cli/cookies/
@@ -15,8 +17,6 @@ cookies/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-playwright-report/
-test-results/
 
 # OS Files
 .DS_Store

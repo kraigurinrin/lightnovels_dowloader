@@ -9,7 +9,7 @@
   --accent: #ec4899;
   --card-bg: #1e293b;
   --input-bg: #0f172a;
-  --font-family: 'Outfit', sans-serif;
+  --font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --glass-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
 }
 
@@ -336,6 +336,41 @@ body {
   padding: 4px;
   background-color: rgba(255, 255, 255, 0.02);
   border-radius: 6px;
+}
+
+.volume-select {
+  width: 100%;
+  height: 32px;
+  background-color: var(--input-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--text-main);
+  padding: 0 8px;
+  font-family: var(--font-family);
+  font-size: 12px;
+}
+
+.status-banner {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.status-success {
+  background-color: rgba(34, 197, 94, 0.15);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: #86efac;
+}
+.status-error {
+  background-color: rgba(239, 68, 68, 0.15);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+.status-info {
+  background-color: rgba(56, 189, 248, 0.15);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #7dd3fc;
 }
 
 .hidden {
