@@ -181,7 +181,7 @@
       localStorage.setItem(
         PREFS_KEY,
         JSON.stringify({
-          autoDownload: autoDownloadToggle.checked,
+          startOnPaste: autoDownloadToggle.checked,
           formats: getSelectedFormats(),
           concurrency: concurrencySelect.value,
           mirror: mirrorSelect.value,
@@ -199,7 +199,8 @@
   function loadPrefs() {
     try {
       const saved = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
-      if (typeof saved.autoDownload === 'boolean') autoDownloadToggle.checked = saved.autoDownload;
+      // Named differently from the old "autoDownload", which was on by default and saved as such
+      if (typeof saved.startOnPaste === 'boolean') autoDownloadToggle.checked = saved.startOnPaste;
       if (Array.isArray(saved.formats) && saved.formats.length > 0) {
         formatChips.querySelectorAll('input').forEach((input) => {
           input.checked = saved.formats.includes(input.value);
@@ -264,6 +265,20 @@
     }
   }
 
+  /** A link was pasted or dropped: open the volume picker, or start if the user opted in. */
+  function handleAddedUrls(urls) {
+    urlInput.value = urls.join('\n');
+    if (autoDownloadToggle.checked) {
+      enqueueDownloadUrls(urls);
+    } else if (urls.length === 1) {
+      handleInspect();
+    } else {
+      showToast(`${urls.length} links added. Select "Download all" to start.`, 'info');
+    }
+  }
+
+  let inspectRun = 0;
+
   async function handleInspect() {
     const urls = extractUrlsFromText(urlInput.value);
     if (urls.length === 0) {
@@ -271,8 +286,10 @@
       return;
     }
 
+    hidePreview();
+    const run = inspectRun;
     inspectBtn.disabled = true;
-    inspectBtn.textContent = 'Loading...';
+    inspectBtn.textContent = 'Loading volumes...';
     try {
       const info = await apiJson('/api/inspect', {
         method: 'POST',
@@ -281,17 +298,25 @@
           mirror: mirrorSelect.value || 'auto'
         })
       });
+      // Ignore the result if a download started or another link was added meanwhile
+      if (run !== inspectRun) return;
       inspectedNovel = info;
       renderPreview(info);
     } catch (err) {
-      showToast(`Preview failed: ${err.message}`, 'error');
+      if (run === inspectRun) showToast(`Could not load volumes: ${err.message}`, 'error');
     } finally {
-      inspectBtn.disabled = false;
-      inspectBtn.textContent = 'Choose volumes';
+      if (run === inspectRun) resetInspectButton();
     }
   }
 
+  function resetInspectButton() {
+    inspectBtn.disabled = false;
+    inspectBtn.textContent = 'Choose volumes';
+  }
+
   function hidePreview() {
+    inspectRun++;
+    resetInspectButton();
     inspectedNovel = null;
     previewPanel.classList.add('hidden');
     previewPanel.innerHTML = '';
@@ -390,19 +415,20 @@
     }
   });
 
-  // Auto-download on paste into textarea
+  // Pasting a link into an empty box; otherwise paste normally so lists can be edited
   urlInput.addEventListener('paste', (e) => {
     const pasted = e.clipboardData?.getData('text') || '';
     const urls = extractUrlsFromText(pasted);
-    if (urls.length > 0 && autoDownloadToggle.checked) {
+    const replacesAll = urlInput.selectionEnd - urlInput.selectionStart === urlInput.value.length;
+    if (urls.length > 0 && replacesAll) {
       e.preventDefault();
-      urlInput.value = urls.join('\n');
-      enqueueDownloadUrls(urls);
+      handleAddedUrls(urls);
     }
   });
 
   // Global paste anywhere on the page (when modal is closed and not typing in an input)
   document.addEventListener('paste', (e) => {
+    if (e.defaultPrevented) return;
     if (!settingsModal.classList.contains('hidden')) return;
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -411,12 +437,7 @@
     const urls = extractUrlsFromText(pasted);
     if (urls.length > 0) {
       e.preventDefault();
-      urlInput.value = urls.join('\n');
-      if (autoDownloadToggle.checked) {
-        enqueueDownloadUrls(urls);
-      } else {
-        urlInput.focus();
-      }
+      handleAddedUrls(urls);
     }
   });
 
@@ -456,12 +477,7 @@
     const urls = extractUrlsFromText(`${uriList}\n${plainText}`);
 
     if (urls.length > 0) {
-      urlInput.value = urls.join('\n');
-      if (autoDownloadToggle.checked) {
-        enqueueDownloadUrls(urls);
-      } else {
-        showToast(`Link dropped (${urls.length}). Select "Download all" to start.`, 'info');
-      }
+      handleAddedUrls(urls);
     } else {
       showToast('No URL detected in dropped item.', 'error');
     }

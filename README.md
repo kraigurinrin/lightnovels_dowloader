@@ -3,7 +3,7 @@
 Toolkit for downloading Light Novels offline from **docln.net** and its mirrors (**docln.sbs**, **ln.hako.vn**).
 
 Includes three ways to download:
-1. **Web UI (`npm run ui` / `start-ui.bat`)**: Drag-and-drop or paste any DocLN novel link (or multiple links) and it automatically fetches all chapters, embeds offline cover/illustrations, and downloads the exported file.
+1. **Web UI (`npm run ui` / `start-ui.bat`)**: Drag-and-drop or paste any DocLN novel link (or multiple links), choose the volumes you want, and it fetches the chapters, embeds offline cover/illustrations, and downloads the exported file.
 2. **CLI Tool (`cli/`)**: Interactive terminal menu & scriptable CLI flags with local chapter cache & resume, failed-chapter retry, volume selection/splitting, and offline image embedding.
 3. **Edge / Chrome Extension (`extension/`)**: Manifest V3 browser extension with toolbar popup and on-page download modal, `#chapter-c-protected` decryption, cover embedding, and background downloading.
 
@@ -29,7 +29,7 @@ Supported export formats: **EPUB**, **HTML** (self-contained offline reader with
 
 Your browser will open **`http://127.0.0.1:3456`**:
 1. **Drop or paste** any novel link — e.g. `https://docln.net/truyen/9193-kurasu-de-nibanme-ni-kawaii-onna-no-ko-to-tomodachi-ni-natta` — anywhere on the page (chapter links are automatically converted to the full novel TOC, and multiple links per line are queued).
-2. With **Start automatically** enabled (default), downloading starts immediately with live chapter & image progress.
+2. Pick the volumes or chapter range and select **Download selected**, or select **Download all**. To skip this step, turn on **Start automatically**.
 3. When finished, files are saved in `cli/downloads/` and automatically downloaded in your browser (plus 1-click **Read HTML** / **Open Folder** buttons).
 4. Click the top-right **Cookies** pill to import Cloudflare cookies (paste JSON/header/table or drop a `cookies.json` file) or manage cached novels.
 
